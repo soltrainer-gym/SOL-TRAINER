@@ -7,7 +7,7 @@ const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt
 const pad = n => String(n).padStart(2,"0");
 const iso = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
 const parse = s => { const [y,m,d] = s.split("-").map(Number); return new Date(y, m-1, d); };
-const TODAY = iso(new Date());
+let TODAY = iso(new Date());
 const addMonths = (s, n) => { const d = parse(s); const day = d.getDate(); d.setDate(1); d.setMonth(d.getMonth()+n); const last = new Date(d.getFullYear(), d.getMonth()+1, 0).getDate(); d.setDate(Math.min(day,last)); return iso(d); };
 const daysBetween = (a, b) => Math.round((parse(b) - parse(a)) / 86400000);
 const money = n => new Intl.NumberFormat("es-AR",{style:"currency",currency:"ARS",maximumFractionDigits:0}).format(n||0);
@@ -259,7 +259,7 @@ function alumnoForm(a){
     </div>
     ${n ? `<div class="card stack small"><label style="display:flex;gap:8px;align-items:center;font-size:15px"><input type="checkbox" id="fa-pago" style="width:auto" checked> Ya pagó la primera cuota</label>
       <div class="grid2"><label class="f">Medio de pago<select id="fa-medio"><option>Efectivo</option><option>Transferencia</option></select></label>
-      <label class="f">La cuota vence el<input id="fa-vence" type="date" value="${addMonths(TODAY,1)}"></label></div>
+      <label class="f">Si no pagó, la cuota vence el<input id="fa-vence" type="date" value="${TODAY}"></label></div>
       <span class="muted">Se registra el pago de hoy y la cuota vence en un mes. Si no pagó todavía, destildá la casilla.</span></div>` : ""}
     <label class="f">Notas privadas (lesiones, apto médico). El alumno no las ve.<textarea id="fa-notas">${esc(a.notas)}</textarea></label>
     ${n ? "" : `<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="fa-activo" style="width:auto" ${a.activo!==false?"checked":""}> Alumno activo</label>`}
@@ -287,9 +287,17 @@ function alumnoForm(a){
         if (await run(() => sb.from("alumnos").update(data).eq("id", a.id), "Cambios guardados")) closeSheet();
       }
     };
-    if (!n) $("#fa-del").onclick = () => openSheet("Borrar alumno", `<p>Se borra <b>${esc(a.nombre)}</b> con todos sus pagos y su asistencia. No se puede deshacer. Si solo dejó de venir, mejor marcalo como inactivo.</p><div class="actions"><button class="btn danger" id="del-ok">Borrar definitivamente</button></div>`, () => {
-      $("#del-ok").onclick = async () => { if (await run(() => sb.from("alumnos").delete().eq("id", a.id), "Alumno borrado")) { closeSheet(); location.hash = "alumnos"; } };
-    });
+    if (!n) $("#fa-del").onclick = () => {
+      const np = S.pagos.filter(p=>p.alumno_id===a.id).length;
+      const cobrado = S.pagos.filter(p=>p.alumno_id===a.id).reduce((s,p)=>s+(p.monto||0),0);
+      const txt = np
+        ? `<div class="notice err" style="margin-top:0"><span><b>${esc(a.nombre)} tiene ${np} ${np===1?"pago registrado":"pagos registrados"} (${money(cobrado)}).</b> Si lo borrás, esos pagos desaparecen también de tus reportes de ingresos.</span></div><p>Si dejó de venir, lo mejor es <b>marcarlo como inactivo</b>: deja de aparecer en las listas y en los avisos, pero sus pagos quedan guardados. Si vuelve, lo reactivás.</p>`
+        : `<p>Se borra <b>${esc(a.nombre)}</b> con su asistencia y su progreso. No se puede deshacer. Si solo dejó de venir, mejor marcalo como inactivo.</p>`;
+      openSheet("Borrar alumno", `${txt}<div class="actions">${a.activo!==false?`<button class="btn primary" id="del-inactivo">Marcar inactivo</button>`:""}<button class="btn danger" id="del-ok">Borrar definitivamente</button></div>`, () => {
+        const bi = $("#del-inactivo"); if (bi) bi.onclick = async () => { if (await run(() => sb.from("alumnos").update({ activo:false }).eq("id", a.id), `${a.nombre} quedó inactivo`)) closeSheet(); };
+        $("#del-ok").onclick = async () => { if (await run(() => sb.from("alumnos").delete().eq("id", a.id), "Alumno borrado")) { closeSheet(); location.hash = "alumnos"; } };
+      });
+    };
   });
 }
 
@@ -548,10 +556,12 @@ function vPagos(){
 function vAsistencia(){
   const fecha = S.asistFecha || TODAY;
   const ids = (S.asist.get(fecha)||{ids:[]}).ids;
-  const al = activos();
+  const todos = activos(); const q = (S.qAs||"").toLowerCase().trim();
+  const al = q ? todos.filter(a => a.nombre.toLowerCase().includes(q)) : todos;
   return `<h2>Asistencia</h2>
-  <div class="toolbar"><input type="date" id="as-fecha" value="${fecha}" style="max-width:190px"><span class="muted"><b class="num">${ids.length}</b> presentes de ${al.length}</span></div>
-  <div class="list">${al.length?al.map(a=>{const on=ids.includes(a.id); const e=estado(a); return `<div class="row link" data-act="as-toggle" data-id="${esc(a.id)}" role="checkbox" aria-checked="${on}" tabindex="0"><div class="check ${on?"on":""}">✓</div><div class="main"><div class="name">${esc(a.nombre)}</div></div>${e.k!=="ok"?`<span class="pill ${e.k}">${esc(e.t)}</span>`:""}</div>`}).join(""):`<div class="empty">Cargá alumnos para tomar asistencia.</div>`}</div>
+  <div class="toolbar"><input type="date" id="as-fecha" value="${fecha}" style="max-width:190px"><span class="muted"><b class="num">${ids.length}</b> presentes de ${todos.length}</span></div>
+  ${todos.length > 8 ? `<input id="buscar-as" type="search" placeholder="Buscar alumno" value="${esc(S.qAs||"")}" style="margin-bottom:10px" autocomplete="off">` : ""}
+  <div class="list" id="as-list">${al.length?al.map(a=>{const on=ids.includes(a.id); const e=estado(a); return `<div class="row link" data-act="as-toggle" data-id="${esc(a.id)}" role="checkbox" aria-checked="${on}" tabindex="0"><div class="check ${on?"on":""}">✓</div><div class="main"><div class="name">${esc(a.nombre)}</div></div>${e.k!=="ok"?`<span class="pill ${e.k}">${esc(e.t)}</span>`:""}</div>`}).join(""):`<div class="empty">${todos.length ? "Ningún alumno coincide con la búsqueda." : "Cargá alumnos para tomar asistencia."}</div>`}</div>
   <p class="small muted">Tocá un alumno para marcarlo presente. Si aparece con la cuota vencida, es buen momento para cobrarle.</p>`;
 }
 
@@ -1099,6 +1109,7 @@ document.addEventListener("submit", async e => {
   const v = id => $(id).value.trim() || null;
   await run(() => sb.from("config").update({ alias:v("#cfg-alias"), banco:v("#cfg-banco"), titular:v("#cfg-titular"), cvu:v("#cfg-cvu"), whatsapp:v("#cfg-wa"), nota:v("#cfg-nota"), ...Object.fromEntries(PLANES.map(([,k])=>[k, Number(($("#cfg-"+k).value||"").replace(/\D/g,""))||null])) }).eq("id",1), "Datos guardados");
 });
+document.addEventListener("input", e => { if (e.target.id==="buscar-as"){ S.qAs = e.target.value; const l=$("#as-list"); if(l){ const tmp=document.createElement("div"); tmp.innerHTML=vAsistencia(); l.innerHTML=tmp.querySelector("#as-list").innerHTML; } } });
 document.addEventListener("change", e => { if (e.target.id==="as-fecha"){ S.asistFecha = e.target.value || TODAY; render(); } });
 document.addEventListener("keydown", e => { if ((e.key==="Enter"||e.key===" ") && e.target.classList && e.target.classList.contains("link")) { e.preventDefault(); e.target.click(); } });
 function rerenderRt(){ const r=$("#rt"); if (r) r.innerHTML = rutinaEditor(); }
@@ -1215,5 +1226,16 @@ $("#salir").onclick = async () => {
   try { const reg = await swListo(); const sub = await reg.pushManager.getSubscription(); if (sub) { await sb.from("push_subs").delete().eq("endpoint", sub.endpoint); await sub.unsubscribe(); } } catch {}
   await sb.auth.signOut(); S.role=null; location.hash=""; vLogin(); };
 sb.auth.onAuthStateChange((ev) => { if (ev === "PASSWORD_RECOVERY") vLogin("nueva"); });
+// Si la app quedó abierta (por ejemplo de un día para el otro), al volver a abrirla se actualiza la fecha y los datos.
+let ultimaCarga = Date.now();
+document.addEventListener("visibilitychange", async () => {
+  if (document.visibilityState !== "visible" || !S.role) return;
+  const hoy = iso(new Date()), cambioDia = hoy !== TODAY;
+  if (!cambioDia && Date.now() - ultimaCarga < 5*60000) return;
+  if ($("#sheet-root").innerHTML || S.editRutina) return; // no interrumpir si está cargando algo
+  if (cambioDia) { TODAY = hoy; S.asistFecha = null; $("#today").textContent = fdateLong(TODAY); }
+  ultimaCarga = Date.now();
+  await recargar();
+});
 iniciar();
 })();
