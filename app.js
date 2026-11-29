@@ -14,6 +14,8 @@ const money = n => new Intl.NumberFormat("es-AR",{style:"currency",currency:"ARS
 const fdate = s => s ? parse(s).toLocaleDateString("es-AR",{day:"numeric",month:"short"}) : "—";
 const fdateLong = s => s ? parse(s).toLocaleDateString("es-AR",{weekday:"long",day:"numeric",month:"long"}) : "";
 const initials = n => (n||"?").split(/\s+/).filter(Boolean).slice(0,2).map(w=>w[0].toUpperCase()).join("");
+const fotoPerfil = id => `${id}/perfil/foto.jpg`;
+const avatar = (a, grande) => `<div class="avatar${grande?" grande":""}">${esc(initials(a.nombre))}${a.id?`<img data-foto="${esc(fotoPerfil(a.id))}" alt="">`:""}</div>`;
 const RECOVERY = /type=recovery/.test(location.hash);
 const APP_URL = location.origin + location.pathname.replace(/index\.html$/, "");
 $("#today").textContent = fdateLong(TODAY);
@@ -24,7 +26,7 @@ if (!window.supabase || !CFG.SUPABASE_URL || CFG.SUPABASE_URL.includes("TU-PROYE
 }
 const sb = window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY);
 
-const S = { medic:[], cargas:[], biblio:[], fotos:[], fotoUrl:{}, progEj:{}, progMed:{}, progPose:{}, config:{}, role:null, alumnos:new Map(), pagos:[], asist:new Map(), filter:"todos", q:"", draft:null, editRutina:false, asistFecha:null, ficha:null };
+const S = { medic:[], cargas:[], biblio:[], fotos:[], modelos:[], avisos:[], fotoUrl:{}, progEj:{}, progMed:{}, progPose:{}, config:{}, role:null, alumnos:new Map(), pagos:[], asist:new Map(), filter:"todos", q:"", draft:null, editRutina:false, asistFecha:null, ficha:null };
 
 function estado(a){
   if (a.activo === false) return {k:"off", t:"Inactivo", d:null};
@@ -38,6 +40,9 @@ const pendientes = () => [...S.alumnos.values()].filter(a => a.pendiente).sort((
 const activos = () => [...S.alumnos.values()].filter(a => a.activo !== false && !a.pendiente).sort((x,y)=>x.nombre.localeCompare(y.nombre,"es"));
 
 const fraseHoy = () => { const t = window.SOL_FRASE_DEL_DIA && window.SOL_FRASE_DEL_DIA(TODAY); return t ? `<div class="frase"><small>Frase del día</small><p>${esc(t)}</p></div>` : ""; };
+const TIPO_TIP = { t: ["🏋️", "Técnica"], n: ["🥗", "Nutrición"], h: ["💡", "Hábitos"] };
+const tipHoy = () => { const x = window.SOL_TIP_DEL_DIA && window.SOL_TIP_DEL_DIA(TODAY); if (!x) return ""; const [ic, nom] = TIPO_TIP[x[0]] || TIPO_TIP.h;
+  return `<div class="tip"><span class="tip-ic" aria-hidden="true">${ic}</span><div><small>Tip del día · ${nom}</small><p>${esc(x[1])}</p></div></div>`; };
 function toast(msg){ const t = document.createElement("div"); t.className="toast"; t.textContent=msg; document.body.appendChild(t); setTimeout(()=>t.remove(),2600); }
 async function copy(text){ try{ await navigator.clipboard.writeText(text); toast("Copiado"); }catch{ openSheet("Copiá el texto", `<textarea id="cp" style="min-height:180px">${esc(text)}</textarea>`); setTimeout(()=>{const c=$("#cp"); c&&c.select();},50); } }
 function waLink(tel, text){ let d=(tel||"").replace(/\D/g,""); if(!d) return null; if(!d.startsWith("54")) d="549"+d.replace(/^0/,""); return `https://wa.me/${d}?text=${encodeURIComponent(text)}`; }
@@ -95,6 +100,7 @@ async function subirArchivo(alumnoId){
 
 /* =================== LOGIN =================== */
 function vLogin(modo = "entrar", aviso = ""){
+  if (window.Crono) Crono.mostrar(false);
   $("#top").hidden = true; $("#tabs").hidden = true;
   const titulos = { entrar:"Ingresar", crear:"Crear cuenta", olvido:"Recuperar contraseña", nueva:"Elegí una contraseña nueva" };
   $("#view").innerHTML = `<form class="login card" id="flog">
@@ -170,6 +176,7 @@ async function cargarAlumno(){
 function renderAlumno(){
   $("#top").hidden = false; $("#tabs").hidden = true;
   const f = S.ficha;
+  if (window.Crono && (!f || f.pendiente)) Crono.mostrar(false);
   if (!f) { $("#view").innerHTML = `<div class="card" style="margin-top:16px"><h3>Tu cuenta está lista</h3><p>Todavía no está asociada a tu ficha del gimnasio. Pedile al profe que cargue este email en tu ficha:</p><p><b>${esc(S.email)}</b></p><button class="btn" id="reint">Ya me agregó, volver a cargar</button></div>`; $("#reint").onclick = cargarAlumno; return; }
   if (f.pendiente) {
     $("#view").innerHTML = `<div class="card stack" style="margin-top:16px"><h3 style="margin:0">¡Gracias por registrarte, ${esc((f.nombre||"").split(" ")[0])}!</h3><p style="margin:0">Tu registro está <b>pendiente de confirmación</b>. El profe lo confirma cuando registra tu primer pago, y ahí vas a ver tu rutina y tu cuota.</p>${f.plan?`<div class="small muted">Plan elegido: ${esc(f.plan)}${f.cuota?` · Cuota ${money(f.cuota)}`:""}</div>`:""}<button class="btn" id="reint">Volver a cargar</button></div>${comoPagar(f)}`;
@@ -182,9 +189,10 @@ function renderAlumno(){
   const alerta = e.k==="bad" && e.d!=null ? `<div class="notice err"><span><b>Tu cuota está vencida.</b> Acercate al gimnasio para regularizarla.</span></div>`
     : e.k==="warn" ? `<div class="notice"><span><b>${e.d===0 ? "Tu cuota vence hoy." : `Tu cuota vence en ${e.d} ${e.d===1?"día":"días"}.`}</b> Podés abonar en el gym o por transferencia.</span></div>` : "";
   const cumple = esCumple(f.nacimiento) ? `<div class="notice" style="font-size:16px"><span>🎉 <b>¡Feliz cumpleaños, ${esc((f.nombre||"").split(" ")[0])}!</b> Todo el equipo de ${esc(GYM)} te desea un gran día.</span></div>` : "";
-  $("#view").innerHTML = `${cumple}${alerta}<div id="push-box" style="margin-top:10px"></div>
-  <h2>Hola, ${esc((f.nombre||"").split(" ")[0])}</h2>
-  ${fraseHoy()}
+  const avisos = avisosVigentes().map(v=>`<div class="notice aviso-gral"><span><b>📢 Aviso de ${esc(GYM)}</b><span class="msg">${esc(v.mensaje)}</span></span><span class="small muted">${fdate(v.created_at.slice(0,10))}</span></div>`).join("");
+  $("#view").innerHTML = `${avisos}${cumple}${alerta}<div id="push-box" style="margin-top:10px"></div>
+  <div class="hola">${f.id?`<button class="avatar-btn" data-pact="perfil-foto" data-id="${esc(f.id)}" aria-label="Cambiar mi foto de perfil">${avatar(f,true)}<span class="avatar-cam" aria-hidden="true">📷</span></button>`:""}<div><h2>Hola, ${esc((f.nombre||"").split(" ")[0])}</h2>${f.id?`<button class="linkbtn small" data-pact="perfil-foto" data-id="${esc(f.id)}">Tu foto de perfil</button>`:""}</div></div>
+  ${fraseHoy()}${tipHoy()}
   <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
     <div><div class="hero-days ${e.k}">${big}</div><div class="muted">${esc(label)}</div></div>
     <div style="text-align:right"><span class="pill ${e.k}">${esc(e.t)}</span><div class="small muted" style="margin-top:6px">${esc(f.plan||"")}<br>Cuota ${money(f.cuota)}</div></div>
@@ -192,25 +200,28 @@ function renderAlumno(){
   ${comoPagar(f)}
   <div class="band"><div class="cell"><small>Viniste en los últimos 30 días</small><b>${f.asistencias_30 ?? 0} veces</b></div></div>
   <h2>Tu rutina</h2>
-  ${dias.length ? rutinaView({rutina:f.rutina}) + (f.rutina_actualizada ? `<p class="small muted">Actualizada el ${fdate(f.rutina_actualizada)}</p>` : "") : `<div class="empty card">Tu profe todavía no cargó tu rutina.</div>`}
+  ${dias.length ? rutinaView({rutina:f.rutina}, true) + `<p class="small muted" style="margin:6px 2px 0">Al terminar cada serie tocá <b>⏱</b> en el ejercicio: arranca el descanso y lleva la cuenta de tus series.</p>` + (f.rutina_actualizada ? `<p class="small muted">Actualizada el ${fdate(f.rutina_actualizada)}</p>` : "") : `<div class="empty card">Tu profe todavía no cargó tu rutina.</div>`}
   <h2>Tu progreso</h2>
   ${f.id ? progresoView(f.id, false) : ""}
   <h2>Tus archivos</h2>
   <div class="list">${archivosLista(S.misArchivos||[], false)}</div>
   ${(f.ultimos_pagos||[]).length ? `<h2>Tus pagos</h2><div class="list">${f.ultimos_pagos.map(p=>`<div class="row"><div class="main"><div class="name num">${money(p.monto)}</div><div class="muted small">${fdate(p.fecha)} · cubre hasta ${fdate(p.hasta)}</div></div></div>`).join("")}</div>` : ""}`;
-  pintarPush(); pintarFotos();
+  pintarPush(); pintarFotos(); if (window.Crono) Crono.mostrar(true);
   const ca = $("#copiar-alias"); if (ca) ca.onclick = () => copy(S.config.alias);
 }
 
 /* =================== ADMIN: datos =================== */
 async function cargarExtras(){
-  const [m, c, b, ft] = await Promise.all([
+  const [m, c, b, ft, av, rm] = await Promise.all([
     sb.from("mediciones").select("*").order("fecha"),
     sb.from("cargas").select("*").order("fecha"),
     sb.from("ejercicios").select("*"),
-    sb.from("fotos_progreso").select("*").order("fecha")
+    sb.from("fotos_progreso").select("*").order("fecha"),
+    sb.from("avisos_generales").select("*").order("created_at",{ascending:false}).limit(50),
+    S.role==="admin" ? sb.from("rutinas_modelo").select("*").order("nombre") : Promise.resolve({ data: [] })
   ]);
   S.medic = m.data || []; S.cargas = c.data || []; S.biblio = b.data || []; S.fotos = ft.data || [];
+  S.avisos = av.data || []; S.modelos = rm.data || [];
 }
 async function cargarAdmin(){
   const desde = iso(new Date(Date.now()-120*86400000));
@@ -351,7 +362,7 @@ function nuevosInicio(){
   return `<h2>Alumnos nuevos <span class="pill warn">${p.length}</span></h2>
   <p class="small muted" style="margin:-4px 0 8px">Se registraron desde la app. Confirmá su alta y su primer pago.</p>
   <div class="list">${p.map(a=>{ const wa = waLink(a.telefono, `Hola ${a.nombre.split(" ")[0]}! Te escribo de ${GYM}. Recibí tu registro en la app.`);
-    return `<div class="row" style="flex-wrap:wrap"><div class="avatar">${esc(initials(a.nombre))}</div><div class="main"><div class="name">${esc(a.nombre)}</div><div class="muted small">${esc(a.plan||"Sin plan")}${a.telefono?` · ${esc(a.telefono)}`:""}${a.created_at?` · se registró el ${fdate(a.created_at.slice(0,10))}`:""}</div></div>
+    return `<div class="row" style="flex-wrap:wrap">${avatar(a)}<div class="main"><div class="name">${esc(a.nombre)}</div><div class="muted small">${esc(a.plan||"Sin plan")}${a.telefono?` · ${esc(a.telefono)}`:""}${a.created_at?` · se registró el ${fdate(a.created_at.slice(0,10))}`:""}</div></div>
     <div class="actions" style="width:100%;justify-content:flex-end">${wa?`<a class="btn sm" href="${esc(wa)}" target="_blank" rel="noopener">WhatsApp</a>`:""}<button class="btn sm danger" data-act="nuevo-rechazar" data-id="${esc(a.id)}">Rechazar</button><button class="btn sm primary" data-act="nuevo-confirmar" data-id="${esc(a.id)}">Confirmar</button></div></div>`; }).join("")}</div>`;
 }
 function confirmarNuevo(a){
@@ -409,7 +420,7 @@ function vInicio(){
   const cobrar = est.filter(([,e])=>e.k!=="ok").sort((x,y)=>(x[1].d??-999)-(y[1].d??-999));
   const pronto = est.filter(([,e])=>e.k==="warn").length, venc = est.filter(([,e])=>e.k==="bad").length;
   const alerta = (pronto||venc) ? `<div class="notice ${venc?"err":""}" style="cursor:pointer" data-go="alumnos" data-f="${venc?"bad":"warn"}"><span><b>Atención:</b> ${[pronto?`${pronto} ${pronto===1?"cuota vence":"cuotas vencen"} en los próximos 5 días`:"", venc?`${venc} ${venc===1?"está vencida":"están vencidas"}`:""].filter(Boolean).join(" y ")}.</span><span class="small">Ver →</span></div>` : "";
-  return `${fraseHoy()}${nuevosInicio()}${alerta}<div id="push-box" style="margin-top:10px"></div>
+  return `${fraseHoy()}${tipHoy()}${nuevosInicio()}${alerta}<div id="push-box" style="margin-top:10px"></div>
   <h2>Resumen</h2>
   <div class="kpis">
     <button class="kpi" data-go="alumnos" data-f="todos"><small>Alumnos activos</small><b>${al.length}</b></button>
@@ -421,11 +432,12 @@ function vInicio(){
     <div class="cell"><small>Cobrado en ${parse(TODAY).toLocaleDateString("es-AR",{month:"long"})}</small><b>${money(cobradoMes)}</b></div>
     <div class="cell"><small>Vinieron hoy</small><b>${hoy} <span style="font-size:16px;opacity:.75">de ${al.length}</span></b></div>
   </div>
-  <div class="actions" style="margin-top:12px"><button class="btn primary" data-act="pago">Registrar pago</button><button class="btn" data-act="nuevo">Nuevo alumno</button><a class="btn" href="#asistencia">Tomar asistencia</a></div>
+  <div class="actions" style="margin-top:12px"><button class="btn primary" data-act="pago">Registrar pago</button><button class="btn" data-act="nuevo">Nuevo alumno</button><a class="btn" href="#asistencia">Tomar asistencia</a><a class="btn" href="#avisos">📢 Aviso a todos</a></div>
+  ${avisosVigentes().map(v=>`<div class="notice aviso-gral" style="cursor:pointer" data-go="avisos"><span><b>📢 Aviso vigente</b> (hasta ${fdate(v.hasta)}): ${esc(v.mensaje)}</span></div>`).join("")}
   <h2>Para cobrar</h2>
   <div class="list">${cobrar.length ? cobrar.map(([a,e])=>{
     const wa = waLink(a.telefono, recordatorio(a));
-    return `<div class="row"><div class="avatar">${esc(initials(a.nombre))}</div><div class="main"><div class="name">${esc(a.nombre)}</div><span class="pill ${e.k}">${esc(e.t)}</span> <span class="muted small num">${money(a.cuota)}</span></div>
+    return `<div class="row">${avatar(a)}<div class="main"><div class="name">${esc(a.nombre)}</div><span class="pill ${e.k}">${esc(e.t)}</span> <span class="muted small num">${money(a.cuota)}</span></div>
     <div class="actions">${wa?`<a class="btn sm" href="${esc(wa)}" target="_blank" rel="noopener">Avisar</a>`:`<button class="btn sm" data-act="copiar-rec" data-id="${esc(a.id)}">Aviso</button>`}<button class="btn sm primary" data-act="pago" data-id="${esc(a.id)}">Cobrar</button></div></div>`}).join("")
     : `<div class="empty">${al.length ? "Nadie debe la cuota. Todos tus alumnos están al día." : "Empezá cargando tus alumnos con <b>Nuevo alumno</b>."}</div>`}</div>
   ${cumplesInicio()}`;
@@ -439,27 +451,32 @@ function vAlumnos(){
   return `<h2>Alumnos</h2>
   <div class="toolbar"><input id="buscar" type="search" placeholder="Buscar por nombre, teléfono o email" value="${esc(S.q)}"><button class="btn primary" data-act="nuevo">Nuevo alumno</button></div>
   <div class="chips" style="margin-bottom:10px">${chip("todos","Activos")}${chip("ok","Al día")}${chip("warn","Por vencer")}${chip("bad","Vencidos")}${chip("off","Inactivos")}</div>
-  <div class="list" id="al-list">${list.length ? list.map(a=>{const e=estado(a); return `<div class="row link" data-go="alumno-${esc(a.id)}" tabindex="0"><div class="avatar">${esc(initials(a.nombre))}</div><div class="main"><div class="name">${esc(a.nombre)}</div><div class="muted small">${esc(a.plan||"")}${a.vence?` · pagado hasta ${fdate(a.vence)}`:""}</div></div><span class="pill ${e.k}">${esc(e.t)}</span></div>`}).join("")
+  <div class="list" id="al-list">${list.length ? list.map(a=>{const e=estado(a); return `<div class="row link" data-go="alumno-${esc(a.id)}" tabindex="0">${avatar(a)}<div class="main"><div class="name">${esc(a.nombre)}</div><div class="muted small">${esc(a.plan||"")}${a.vence?` · pagado hasta ${fdate(a.vence)}`:""}</div></div><span class="pill ${e.k}">${esc(e.t)}</span></div>`}).join("")
    : `<div class="empty">${S.alumnos.size ? "Ningún alumno coincide con el filtro." : "Todavía no cargaste alumnos. Tocá <b>Nuevo alumno</b> para empezar."}</div>`}</div>`;
 }
 
-function rutinaView(a){
+function rutinaView(a, alumno = false){
   const dias = (a.rutina && a.rutina.dias) || [];
   if (!dias.length) return `<div class="empty">Sin rutina cargada. Tocá <b>Editar rutina</b> para armarla.</div>`;
-  return `<div class="stack rt-view">${dias.map(d=>`<div class="day"><div class="day-head"><h3>${esc(d.nombre||"Día")}</h3></div><div style="overflow-x:auto"><table><thead><tr><th>Ejercicio</th><th>Series</th><th>Reps</th><th>Carga / desc.</th></tr></thead><tbody>${(d.ejercicios||[]).map(x=>`<tr><td>${esc(x.nombre)}${videoDe(x.nombre)}</td><td class="num">${esc(x.series)}</td><td class="num">${esc(x.reps)}</td><td>${esc(x.carga)}</td></tr>`).join("")}</tbody></table></div></div>`).join("")}</div>`;
+  return `<div class="stack rt-view">${dias.map((d,di)=>`<div class="day"><div class="day-head"><h3>${esc(d.nombre||"Día")}</h3><span class="small muted" style="margin-left:auto">${(d.ejercicios||[]).length} ejercicios</span></div>${(d.ejercicios||[]).map((x,j)=>{
+    const e = ejDe(x.nombre), sr = [x.series, x.reps].map(v=>String(v??"").trim()).filter(Boolean).join(" x ");
+    const thumb = e && e.foto_path ? `<button class="ej-thumb" data-abrir="${esc(e.foto_path)}" aria-label="Ver foto de ${esc(x.nombre)}"><img data-foto="${esc(e.foto_path)}" alt=""></button>` : `<div class="ej-thumb vacia" aria-hidden="true">${esc(initials(x.nombre))}</div>`;
+    const desc = !alumno && String(x.descanso??"").trim() ? `${x.carga?" · ":""}Descanso ${esc(window.Crono && Crono.aSegundos(x.descanso) ? Crono.corto(Crono.aSegundos(x.descanso)) : x.descanso)}` : "";
+    const crono = alumno && window.Crono ? Crono.boton(x, `${di}-${j}-${x.nombre}`) : "";
+    return `<div class="rt-ex${crono?" con-crono":""}">${thumb}<div class="main"><div class="name">${esc(x.nombre)}</div><div class="muted small">${x.carga?esc(x.carga):""}${desc}${videoDe(x.nombre)}</div></div>${sr||crono?`<div class="rt-der">${sr?`<div class="sr num">${esc(sr)}</div>`:""}${crono}</div>`:""}</div>`; }).join("")}</div>`).join("")}</div>`;
 }
 function rutinaEditor(){
   const d = S.draft;
   return `${datalistEjercicios()}<div class="stack">${d.dias.map((dia,i)=>`<div class="day"><div class="day-head"><input data-r="dia" data-i="${i}" value="${esc(dia.nombre)}" placeholder="Día ${i+1}" aria-label="Nombre del día"><button class="btn sm danger" data-act="rt-deldia" data-i="${i}">Quitar día</button></div>
-    <div class="ex-labels"><span class="exn">Ejercicio</span><span>Series</span><span>Reps</span><span>Carga</span><span></span></div>
-    ${dia.ejercicios.map((x,j)=>`<div class="ex"><input class="exn" data-r="nombre" data-i="${i}" data-j="${j}" value="${esc(x.nombre)}" placeholder="Ejercicio" aria-label="Ejercicio" list="ej-lib"><input data-r="series" data-i="${i}" data-j="${j}" value="${esc(x.series)}" placeholder="4" aria-label="Series"><input data-r="reps" data-i="${i}" data-j="${j}" value="${esc(x.reps)}" placeholder="10" aria-label="Repeticiones"><input data-r="carga" data-i="${i}" data-j="${j}" value="${esc(x.carga)}" placeholder="20 kg" aria-label="Carga"><button class="btn sm" data-act="rt-delex" data-i="${i}" data-j="${j}" aria-label="Quitar ejercicio">✕</button></div>`).join("")}
+    <div class="ex-labels"><span class="exn">Ejercicio</span><span>Series</span><span>Reps</span><span>Carga</span><span title="Descanso entre series">Desc.</span><span></span></div>
+    ${dia.ejercicios.map((x,j)=>`<div class="ex"><input class="exn" data-r="nombre" data-i="${i}" data-j="${j}" value="${esc(x.nombre)}" placeholder="Ejercicio" aria-label="Ejercicio" list="ej-lib"><input data-r="series" data-i="${i}" data-j="${j}" value="${esc(x.series)}" placeholder="4" aria-label="Series"><input data-r="reps" data-i="${i}" data-j="${j}" value="${esc(x.reps)}" placeholder="10" aria-label="Repeticiones"><input data-r="carga" data-i="${i}" data-j="${j}" value="${esc(x.carga)}" placeholder="20 kg" aria-label="Carga"><input data-r="descanso" data-i="${i}" data-j="${j}" value="${esc(x.descanso??"")}" placeholder="auto" aria-label="Descanso entre series (vacío = automático)" inputmode="text"><button class="btn sm" data-act="rt-delex" data-i="${i}" data-j="${j}" aria-label="Quitar ejercicio">✕</button></div>`).join("")}
     <div style="padding:8px 10px"><button class="btn sm" data-act="rt-addex" data-i="${i}">+ Ejercicio</button></div></div>`).join("")}
     <div class="actions"><button class="btn" data-act="rt-adddia">+ Agregar día</button><button class="btn primary" data-act="rt-save">Guardar rutina</button><button class="btn" data-act="rt-cancel">Cancelar</button></div></div>`;
 }
 function rutinaTexto(a){
   const dias = (a.rutina&&a.rutina.dias)||[]; const e = estado(a);
   const cuota = e.d==null ? "Cuota: sin pagos registrados." : e.d<0 ? `Cuota: vencida desde el ${fdate(a.vence)}.` : `Cuota: al día hasta el ${fdate(a.vence)} (te quedan ${e.d} días).`;
-  return `Rutina de ${a.nombre} – ${GYM}\n${cuota}\n` + dias.map(d=>`\n*${d.nombre}*\n`+(d.ejercicios||[]).map(x=>`• ${x.nombre}: ${x.series}x${x.reps}${x.carga?` (${x.carga})`:""}`).join("\n")).join("\n");
+  return `Rutina de ${a.nombre} – ${GYM}\n${cuota}\n` + dias.map(d=>`\n*${d.nombre}*\n`+(d.ejercicios||[]).map(x=>`• ${x.nombre}: ${x.series}x${x.reps}${x.carga?` (${x.carga})`:""}${String(x.descanso??"").trim()?` · descanso ${x.descanso}`:""}`).join("\n")).join("\n");
 }
 
 function vAlumno(id){
@@ -473,7 +490,7 @@ function vAlumno(id){
   const waInv = a.email ? waLink(a.telefono, invitacion(a)) : null;
   const pend = a.pendiente ? `<div class="notice"><span><b>Registro pendiente.</b> Se anotó desde la app y falta confirmar su alta.</span><button class="btn sm primary" data-act="nuevo-confirmar" data-id="${esc(id)}">Confirmar</button></div>` : "";
   return `<p style="margin:10px 0 0"><a href="#alumnos" class="muted small">← Alumnos</a></p>${pend}
-  <div style="display:flex;gap:12px;align-items:center;margin-top:8px"><div class="avatar" style="width:52px;height:52px;font-size:22px">${esc(initials(a.nombre))}</div><div style="min-width:0"><h2 style="margin:0">${esc(a.nombre)}</h2><span class="pill ${e.k}">${esc(e.t)}</span></div></div>
+  <div style="display:flex;gap:12px;align-items:center;margin-top:8px">${avatar(a,true)}<div style="min-width:0"><h2 style="margin:0">${esc(a.nombre)}</h2><span class="pill ${e.k}">${esc(e.t)}</span> <button class="linkbtn small" data-pact="perfil-foto" data-id="${esc(id)}">Cambiar foto</button></div></div>
   <div class="card" style="margin-top:12px"><div class="grid2 small">
     <div><span class="muted">Plan</span><br>${esc(a.plan||"—")}</div><div><span class="muted">Cuota</span><br><span class="num">${money(a.cuota)}</span></div>
     <div><span class="muted">Pagado hasta</span><br>${a.vence?fdate(a.vence):"Sin pagos"} <button class="linkbtn" data-act="vence" data-id="${esc(id)}">Corregir</button></div><div><span class="muted">Asistencias (30 días)</span><br><span class="num">${vino}</span></div>
@@ -484,7 +501,8 @@ function vAlumno(id){
   <div class="card small" style="margin-top:10px">${a.email
     ? `<b>Acceso a la app:</b> ${esc(a.email)}. Con ese email el alumno crea su cuenta y ve su rutina y sus días de cuota.<div class="actions" style="margin-top:8px">${waInv?`<a class="btn sm" href="${esc(waInv)}" target="_blank" rel="noopener">Invitar por WhatsApp</a>`:""}<button class="btn sm" data-act="copiar-inv" data-id="${esc(id)}">Copiar invitación</button></div>`
     : `<b>Sin acceso a la app.</b> Cargale un email en <button class="linkbtn" data-act="editar" data-id="${esc(id)}">Editar datos</button> para que pueda ver su rutina desde el celular.`}</div>
-  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><h2>Rutina</h2>${S.editRutina?"":`<div class="actions"><button class="btn sm" data-act="rt-copy" data-id="${esc(id)}">Copiar para WhatsApp</button><button class="btn sm primary" data-act="rt-edit" data-id="${esc(id)}">Editar rutina</button></div>`}</div>
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><h2>Rutina</h2>${S.editRutina?"":`<div class="actions"><button class="btn sm" data-act="rm-usar" data-id="${esc(id)}">Usar rutina modelo</button>${(a.rutina&&a.rutina.dias&&a.rutina.dias.length)?`<button class="btn sm" data-act="rm-desde" data-id="${esc(id)}">Guardar como modelo</button><button class="btn sm" data-act="rt-copy" data-id="${esc(id)}">Copiar para WhatsApp</button>`:""}<button class="btn sm primary" data-act="rt-edit" data-id="${esc(id)}">Editar rutina</button></div>`}</div>
+  ${!S.editRutina && a.rutina && a.rutina.modelo ? `<p class="small muted" style="margin:6px 0 8px">Rutina modelo: <b>${esc(a.rutina.modelo)}</b></p>` : ""}
   <div id="rt">${S.editRutina ? rutinaEditor() : rutinaView(a)}</div>
   <h2>Progreso</h2>
   ${progresoView(id, true)}
@@ -580,8 +598,9 @@ function barChart(items){
   </svg></div>`;
 }
 
+const ejDe = nombre => (S.biblio||[]).find(x => x.nombre.trim().toLowerCase() === String(nombre||"").trim().toLowerCase());
 function videoDe(nombre){
-  const e = (S.biblio||[]).find(x => x.nombre.trim().toLowerCase() === String(nombre||"").trim().toLowerCase());
+  const e = ejDe(nombre);
   if (!e) return "";
   if (e.video_url) return ` <a class="vid" href="${esc(e.video_url)}" target="_blank" rel="noopener" aria-label="Ver video de ${esc(e.nombre)}">▶ Video</a>`;
   if (e.video_path) return ` <button class="vid" data-abrir="${esc(e.video_path)}" aria-label="Ver video de ${esc(e.nombre)}">▶ Video</button>`;
@@ -642,9 +661,9 @@ async function pintarFotos(){
   const falta = [...new Set(imgs.map(i=>i.dataset.foto))].filter(p => !S.fotoUrl[p] || S.fotoUrl[p].exp < Date.now());
   if (falta.length) {
     const { data } = await sb.storage.from("archivos").createSignedUrls(falta, 3600);
-    (data||[]).forEach(d => { if (d.signedUrl) S.fotoUrl[d.path] = { url:d.signedUrl, exp:Date.now()+50*60000 }; });
+    (data||[]).forEach(d => { if (d.path) S.fotoUrl[d.path] = d.signedUrl ? { url:d.signedUrl, exp:Date.now()+50*60000 } : { url:null, exp:Date.now()+5*60000 }; });
   }
-  document.querySelectorAll("img[data-foto]").forEach(i => { const u = S.fotoUrl[i.dataset.foto]; if (u && i.getAttribute("src") !== u.url) i.src = u.url; });
+  document.querySelectorAll("img[data-foto]").forEach(i => { const u = S.fotoUrl[i.dataset.foto]; if (u && u.url && i.getAttribute("src") !== u.url) i.src = u.url; });
 }
 async function achicarFoto(file, max=1280){
   try {
@@ -685,6 +704,40 @@ function fotoForm(id){
     };
   });
 }
+async function fotoCuadrada(file, lado=400){
+  try {
+    const bmp = await createImageBitmap(file, { imageOrientation:"from-image" });
+    const m = Math.min(bmp.width, bmp.height), k = Math.min(lado, m);
+    const c = document.createElement("canvas"); c.width = c.height = k;
+    c.getContext("2d").drawImage(bmp, (bmp.width-m)/2, (bmp.height-m)/2, m, m, 0, 0, k, k);
+    return await new Promise(r => c.toBlob(b => r(b || file), "image/jpeg", 0.85));
+  } catch { return file; }
+}
+function perfilForm(id){
+  const path = fotoPerfil(id), tiene = S.fotoUrl[path] && S.fotoUrl[path].url;
+  const a = S.alumnos.get(id) || S.ficha || {};
+  openSheet("Foto de perfil", `<form id="fpf" class="stack">
+    <div style="display:flex;justify-content:center">${avatar({id, nombre:a.nombre}, true).replace('class="avatar grande"','class="avatar enorme"')}</div>
+    <label class="f">Elegí una foto o sacate una<input id="fpf-file" type="file" accept="image/*"></label>
+    <span class="small muted">Se recorta en cuadrado, centrada. La ven ${S.role==="admin" ? "el alumno y los profes" : "vos y tu profe"}.</span>
+    <div class="actions"><button class="btn primary" type="submit" id="fpf-ok">Guardar foto</button>${tiene?`<button class="btn danger" type="button" id="fpf-del">Quitar foto</button>`:""}</div></form>`, () => {
+    pintarFotos();
+    const listo = async msg => { delete S.fotoUrl[path]; toast(msg); closeSheet(); await recargar(); };
+    $("#fpf").onsubmit = async e => {
+      e.preventDefault();
+      const f = $("#fpf-file").files[0]; if (!f) return toast("Elegí una foto");
+      const btn = $("#fpf-ok"); btn.disabled = true; btn.textContent = "Subiendo…";
+      const up = await sb.storage.from("archivos").upload(path, await fotoCuadrada(f), { contentType:"image/jpeg", upsert:true, cacheControl:"60" });
+      if (up.error) { btn.disabled = false; btn.textContent = "Guardar foto"; return toast("No se pudo subir: " + errMsg(up.error)); }
+      await listo("Foto guardada");
+    };
+    const del = $("#fpf-del"); if (del) del.onclick = async () => {
+      const r = await sb.storage.from("archivos").remove([path]);
+      if (r.error) return toast("No se pudo quitar: " + errMsg(r.error));
+      await listo("Foto quitada");
+    };
+  });
+}
 function borrarFotos(id, fecha){
   const lista = (S.fotos||[]).filter(f=>f.alumno_id===id && f.fecha===fecha);
   openSheet("Borrar fotos", `<p>¿Borrar las fotos del <b>${fdate(fecha)}</b>? No se pueden recuperar.</p><div class="actions"><button class="btn danger" id="bf-ok">Borrar fotos</button></div>`, () => {
@@ -706,6 +759,7 @@ document.addEventListener("click", async e => {
   if (act==="med-nueva") medicionForm(id);
   else if (act==="carga-nueva") cargaForm(id);
   else if (act==="foto-nueva") fotoForm(id);
+  else if (act==="perfil-foto") perfilForm(id);
   else if (act==="foto-del") borrarFotos(id, t.dataset.fecha);
   else if (act==="prog-del") { if (await borrar(t.dataset.tabla, id)) toast("Registro borrado"); }
 });
@@ -746,7 +800,7 @@ function cargaForm(id){
 }
 
 /* ----- Reportes ----- */
-function masTabs(cual){ return `<div class="chips" style="margin-top:14px"><a class="chip" href="#reportes" aria-pressed="${cual==="reportes"}">Reportes</a><a class="chip" href="#ejercicios" aria-pressed="${cual==="ejercicios"}">Ejercicios</a></div>`; }
+function masTabs(cual){ return `<div class="chips" style="margin-top:14px">${[["avisos","📢 Avisos"],["rutinas","Rutinas modelo"],["ejercicios","Ejercicios"],["reportes","Reportes"]].map(([k,t])=>`<a class="chip" href="#${k}" aria-pressed="${cual===k}">${t}</a>`).join("")}</div>`; }
 function vReportes(){
   const m = S.repMes || TODAY.slice(0,7);
   const delMes = S.pagos.filter(p=>p.fecha.startsWith(m));
@@ -787,9 +841,9 @@ function vEjercicios(){
   const grupos = [...new Set(lista.map(e=>e.grupo||"Otros"))].sort((a,b)=>gi(a)-gi(b) || a.localeCompare(b,"es"));
   return `${masTabs("ejercicios")}
   <h2>Biblioteca de ejercicios</h2>
-  <p class="small muted" style="margin-top:-4px">Cada ejercicio con video aparece con <b>▶ Video</b> en la rutina de tus alumnos, cuando el nombre coincide.</p>
+  <p class="small muted" style="margin-top:-4px">Cada ejercicio con foto o video aparece con su miniatura y <b>▶ Video</b> en la rutina de tus alumnos, cuando el nombre coincide.</p>
   <div class="toolbar"><input id="buscar-ej" type="search" placeholder="Buscar ejercicio o grupo" value="${esc(S.qEj||"")}"><button class="btn primary" data-act="ej-nuevo">Nuevo ejercicio</button></div>
-  ${lista.length ? grupos.map(g=>`<h3 style="margin:14px 0 6px">${esc(g)}</h3><div class="list">${lista.filter(e=>(e.grupo||"Otros")===g).map(e=>`<div class="row"><div class="main"><div class="name">${esc(e.nombre)}</div>${e.descripcion?`<div class="muted small">${esc(e.descripcion)}</div>`:""}</div><div class="actions">${videoDe(e.nombre)||`<span class="small muted">sin video</span>`}<button class="btn sm" data-act="ej-editar" data-id="${esc(e.id)}">Editar</button></div></div>`).join("")}</div>`).join("")
+  ${lista.length ? grupos.map(g=>`<h3 style="margin:14px 0 6px">${esc(g)}</h3><div class="list">${lista.filter(e=>(e.grupo||"Otros")===g).map(e=>`<div class="row">${e.foto_path?`<span class="ej-thumb"><img data-foto="${esc(e.foto_path)}" alt=""></span>`:""}<div class="main"><div class="name">${esc(e.nombre)}</div>${e.descripcion?`<div class="muted small">${esc(e.descripcion)}</div>`:""}</div><div class="actions">${videoDe(e.nombre)||`<span class="small muted">sin video</span>`}<button class="btn sm" data-act="ej-editar" data-id="${esc(e.id)}">Editar</button></div></div>`).join("")}</div>`).join("")
    : `<div class="empty card">${(S.biblio||[]).length ? "Ningún ejercicio coincide con la búsqueda." : "Todavía no cargaste ejercicios. Tocá <b>Nuevo ejercicio</b> y pegá el link de un video corto."}</div>`}`;
 }
 document.addEventListener("input", e => { if (e.target.id==="buscar-ej"){ S.qEj = e.target.value; const pos=e.target.selectionStart; render(); const b=$("#buscar-ej"); if(b){ b.focus(); b.setSelectionRange(pos,pos);} } });
@@ -803,6 +857,8 @@ function ejercicioForm(ej){
     <label class="f">Link del video (YouTube, Instagram, Drive…)<input id="fe-url" type="url" value="${esc(ej.video_url)}" placeholder="https://youtu.be/..."></label>
     <label class="f">O subí un video corto desde el celular (hasta 20 MB)<input id="fe-file" type="file" accept="video/*"></label>
     ${ej.video_path ? `<span class="small muted">Ya tiene un video subido. Si subís otro, se reemplaza.</span>` : ""}
+    <label class="f">Foto del ejercicio (se ve como miniatura en las rutinas)<input id="fe-foto" type="file" accept="image/*"></label>
+    ${ej.foto_path ? `<div class="sec-head"><span class="ej-thumb"><img data-foto="${esc(ej.foto_path)}" alt=""></span><span class="small muted" style="flex:1">Ya tiene foto. Si subís otra, se reemplaza.</span><button class="btn sm danger" type="button" id="fe-sinfoto">Quitar foto</button></div>` : ""}
     <div class="actions"><button class="btn primary" type="submit" id="fe-ok">${n?"Agregar ejercicio":"Guardar cambios"}</button>${n?"":`<button class="btn danger" type="button" id="fe-del">Borrar</button>`}</div></form>`, () => {
     $("#fe").onsubmit = async e => {
       e.preventDefault();
@@ -816,9 +872,163 @@ function ejercicioForm(ej){
         if (!v) return;
         Object.assign(d, { video_url: null, video_path: null }, v);
       }
+      const ff = $("#fe-foto").files[0];
+      if (ff) {
+        const b=$("#fe-ok"); b.disabled=true; b.textContent="Subiendo foto…";
+        const blob = await achicarFoto(ff, 600);
+        const path = `biblioteca/fotos/${Date.now()}.jpg`;
+        const up = await sb.storage.from("archivos").upload(path, blob, { contentType:"image/jpeg" });
+        b.disabled=false; b.textContent="Guardar";
+        if (up.error) return toast("No se pudo subir la foto: " + errMsg(up.error));
+        d.foto_path = path;
+      } else if (ej.quitarFoto) d.foto_path = null;
       if (await guardar("ejercicios", d, n ? null : ej.id)) closeSheet();
     };
     if (!n) $("#fe-del").onclick = async () => { if (await borrar("ejercicios", ej.id)) closeSheet(); };
+    const sf = $("#fe-sinfoto"); if (sf) sf.onclick = () => { ej.quitarFoto = true; sf.closest(".sec-head").innerHTML = `<span class="small muted">La foto se quita al guardar.</span>`; };
+    pintarFotos();
+  });
+}
+
+/* ----- Rutinas modelo ----- */
+const nEj = r => ((r && r.dias) || []).reduce((s,d)=>s+(d.ejercicios||[]).length, 0);
+const conModelo = id => [...S.alumnos.values()].filter(a => a.rutina && a.rutina.modelo_id === id);
+const plural = (n, uno, varios) => `${n} ${n===1?uno:varios}`;
+function vRutinas(){
+  if (S.editRutina && S.draft && S.draft.modelo) return `${masTabs("rutinas")}
+    <h2>${S.draft.modeloId ? "Editar" : "Nueva"} rutina modelo</h2>
+    <div class="card stack" style="margin-bottom:10px"><label class="f">Nombre de la rutina<input id="rm-nombre" value="${esc(S.draft.nombre||"")}" placeholder="Ej: Full Body principiante" autocomplete="off"></label>
+    <span class="small muted">Armá los días (por ejemplo "Lunes · Rutina A") y sus ejercicios. Después la asignás a todos los alumnos que quieras de un toque.</span></div>
+    <div id="rt">${rutinaEditor()}</div>`;
+  const ms = (S.modelos||[]).slice().sort((a,b)=>a.nombre.localeCompare(b.nombre,"es"));
+  return `${masTabs("rutinas")}
+  <h2>Rutinas modelo</h2>
+  <p class="small muted" style="margin-top:-4px">Armá una rutina una sola vez y asignala a varios alumnos juntos. Si después querés ajustarla para uno solo, la editás desde su ficha.</p>
+  <div class="actions"><button class="btn primary" data-act="rm-nueva">+ Nueva rutina modelo</button></div>
+  ${ms.length ? `<div class="stack" style="margin-top:12px">${ms.map(m=>{ const dias=(m.rutina&&m.rutina.dias)||[]; const n=conModelo(m.id).length;
+    return `<div class="card stack"><div><b style="font-size:17px">${esc(m.nombre)}</b><div class="muted small">${plural(dias.length,"día","días")} · ${plural(nEj(m.rutina),"ejercicio","ejercicios")} · ${n ? `<b>la tienen ${plural(n,"alumno","alumnos")}</b>` : "sin asignar"}</div>${dias.length?`<div class="small" style="margin-top:4px">${dias.map(d=>esc(d.nombre)).join(" · ")}</div>`:""}</div>
+      <details><summary class="small">Ver ejercicios</summary><div style="margin-top:8px">${rutinaView(m)}</div></details>
+      <div class="actions"><button class="btn sm primary" data-act="rm-asignar" data-id="${esc(m.id)}">Asignar a alumnos</button><button class="btn sm" data-act="rm-editar" data-id="${esc(m.id)}">Editar</button><button class="btn sm danger" data-act="rm-borrar" data-id="${esc(m.id)}">Borrar</button></div></div>`; }).join("")}</div>`
+   : `<div class="empty card" style="margin-top:12px">Todavía no armaste rutinas modelo. Tocá <b>Nueva rutina modelo</b>, o abrí la ficha de un alumno que ya tenga rutina y tocá <b>Guardar como modelo</b>.</div>`}`;
+}
+function editarModelo(m){
+  const base = m && m.rutina && m.rutina.dias && m.rutina.dias.length ? m.rutina : { dias:[{ nombre:"Lunes · Rutina A", ejercicios:[{nombre:"",series:"",reps:"",carga:"",descanso:""}] }] };
+  S.draft = JSON.parse(JSON.stringify({ dias: base.dias }));
+  S.draft.modelo = true; S.draft.modeloId = m ? m.id : null; S.draft.nombre = m ? m.nombre : "";
+  S.editRutina = true;
+  render(); window.scrollTo(0,0);
+}
+async function guardarModelo(dias){
+  const nombre = (S.draft.nombre||"").trim();
+  if (!nombre) { toast("Ponele un nombre a la rutina"); $("#rm-nombre")?.focus(); return; }
+  if (!dias.length) return toast("Agregá al menos un ejercicio");
+  const mid = S.draft.modeloId; S.editRutina=false; S.draft=null;
+  const rutina = { dias };
+  const r = mid ? await sb.from("rutinas_modelo").update({ nombre, rutina }).eq("id", mid).select().single()
+                : await sb.from("rutinas_modelo").insert({ nombre, rutina }).select().single();
+  if (r.error) { toast("No se pudo guardar: " + errMsg(r.error)); S.editRutina=true; return; }
+  toast("Rutina modelo guardada");
+  await recargar();
+  // Si ya la tenían alumnos, ofrecer actualizársela.
+  const ya = mid ? conModelo(mid).map(a=>a.id) : [];
+  asignarModelo(r.data, ya.length ? ya : null, !!ya.length);
+}
+function asignarModelo(m, pre, cambio){
+  if (!m) return;
+  const al = activos();
+  const sel = new Set(pre || conModelo(m.id).map(a=>a.id));
+  const planes = [...new Set(al.map(a=>a.plan).filter(Boolean))].sort();
+  const tiene = a => a.rutina && a.rutina.modelo_id === m.id ? `<span class="pill ok">Ya la tiene</span>` : (a.rutina && a.rutina.dias && a.rutina.dias.length) ? `Tiene: ${esc(a.rutina.modelo || "rutina propia")}` : "Sin rutina";
+  openSheet(`Asignar "${m.nombre}"`, `<div class="stack">
+    ${cambio ? `<div class="notice"><span>Cambiaste la rutina. ¿Se la actualizamos a los alumnos que ya la tenían? Están marcados abajo.</span></div>` : ""}
+    <input id="asg-q" type="search" placeholder="Buscar alumno" autocomplete="off">
+    <div class="chips"><button class="chip" type="button" data-asg="todos">Todos</button><button class="chip" type="button" data-asg="ninguno">Ninguno</button>${planes.map(p=>`<button class="chip" type="button" data-asg-plan="${esc(p)}">${esc(p)}</button>`).join("")}</div>
+    <div class="list asg-list">${al.length ? al.map(a=>`<label class="row asg-row" data-n="${esc(a.nombre.toLowerCase())}"><input type="checkbox" value="${esc(a.id)}" data-plan="${esc(a.plan||"")}" ${sel.has(a.id)?"checked":""}><div class="main"><div class="name">${esc(a.nombre)}</div><div class="muted small">${tiene(a)}</div></div></label>`).join("") : `<div class="empty">No tenés alumnos activos.</div>`}</div>
+    <span class="small muted">La rutina reemplaza la que tenga cada alumno elegido. Les llega un aviso al celular.</span>
+    <button class="btn primary" id="asg-ok" style="justify-content:center">Asignar</button></div>`, () => {
+    const boxes = () => [...document.querySelectorAll(".asg-row input")];
+    const upd = () => { const n = boxes().filter(b=>b.checked).length; const b = $("#asg-ok"); b.textContent = n ? `Asignar a ${plural(n,"alumno","alumnos")}` : "Elegí al menos un alumno"; b.disabled = !n; };
+    $("#asg-q").oninput = e => { const q = e.target.value.toLowerCase(); document.querySelectorAll(".asg-row").forEach(r => r.hidden = q && !r.dataset.n.includes(q)); };
+    document.querySelectorAll("[data-asg]").forEach(c => c.onclick = () => { boxes().forEach(b => { if (!b.closest(".asg-row").hidden) b.checked = c.dataset.asg==="todos"; }); upd(); });
+    document.querySelectorAll("[data-asg-plan]").forEach(c => c.onclick = () => { boxes().forEach(b => { if (b.dataset.plan===c.dataset.asgPlan) b.checked = true; }); upd(); });
+    document.querySelector(".asg-list").addEventListener("change", upd);
+    upd();
+    $("#asg-ok").onclick = async () => {
+      const ids = boxes().filter(b=>b.checked).map(b=>b.value); if (!ids.length) return;
+      const b = $("#asg-ok"); b.disabled = true; b.textContent = "Asignando…";
+      const ok = await run(() => sb.from("alumnos").update({ rutina:{ dias:m.rutina.dias, modelo_id:m.id, modelo:m.nombre }, rutina_actualizada:TODAY }).in("id", ids), `Listo: "${m.nombre}" asignada a ${plural(ids.length,"alumno","alumnos")}`);
+      if (ok) { closeSheet(); sb.functions.invoke("avisos-generales", { body:{ rutina_ids:ids, nombre:m.nombre } }).catch(() => {}); }
+      else upd();
+    };
+  });
+}
+function borrarModelo(m){
+  if (!m) return; const n = conModelo(m.id).length;
+  openSheet("Borrar rutina modelo", `<p>¿Borrar <b>${esc(m.nombre)}</b>?${n ? ` Los ${plural(n,"alumno","alumnos")} que la tienen <b>la siguen viendo</b>: solo se borra el modelo.` : ""}</p><div class="actions"><button class="btn danger" id="rmb-ok">Borrar</button></div>`, () => {
+    $("#rmb-ok").onclick = async () => { if (await borrar("rutinas_modelo", m.id)) closeSheet(); };
+  });
+}
+function usarModelo(a){
+  if (!a) return;
+  const ms = (S.modelos||[]).slice().sort((x,y)=>x.nombre.localeCompare(y.nombre,"es"));
+  const tiene = a.rutina && a.rutina.dias && a.rutina.dias.length;
+  openSheet(`Rutina modelo para ${a.nombre.split(" ")[0]}`, ms.length ? `<div class="stack">${tiene?`<span class="small muted">Reemplaza la rutina que tiene ahora.</span>`:""}<div class="list">${ms.map(m=>`<div class="row"><div class="main"><div class="name">${esc(m.nombre)}</div><div class="muted small">${((m.rutina&&m.rutina.dias)||[]).map(d=>esc(d.nombre)).join(" · ")}</div></div><button class="btn sm primary" data-usar="${esc(m.id)}">Usar</button></div>`).join("")}</div></div>`
+    : `<p>Todavía no tenés rutinas modelo.</p><div class="actions"><a class="btn primary" href="#rutinas" id="um-ir">Armar una</a></div>`, () => {
+    const ir = $("#um-ir"); if (ir) ir.onclick = closeSheet;
+    document.querySelectorAll("[data-usar]").forEach(b => b.onclick = async () => {
+      const m = ms.find(x=>x.id===b.dataset.usar); b.disabled = true;
+      if (await run(() => sb.from("alumnos").update({ rutina:{ dias:m.rutina.dias, modelo_id:m.id, modelo:m.nombre }, rutina_actualizada:TODAY }).eq("id", a.id), "Rutina asignada")) {
+        closeSheet(); sb.functions.invoke("avisos-generales", { body:{ rutina_ids:[a.id], nombre:m.nombre } }).catch(() => {});
+      }
+    });
+  });
+}
+function modeloDesdeAlumno(a){
+  if (!a) return;
+  openSheet("Guardar como rutina modelo", `<form id="fmd" class="stack"><span class="small">Se guarda una copia de la rutina de <b>${esc(a.nombre)}</b> para asignarla a otros alumnos.</span>
+    <label class="f">Nombre<input id="md-nombre" required value="${esc(a.rutina.modelo || "")}" placeholder="Ej: Full Body principiante" autocomplete="off"></label>
+    <div class="actions"><button class="btn primary" type="submit">Guardar modelo</button></div></form>`, () => {
+    $("#md-nombre").focus();
+    $("#fmd").onsubmit = async e => { e.preventDefault(); const nombre = $("#md-nombre").value.trim(); if (!nombre) return;
+      if (await run(() => sb.from("rutinas_modelo").insert({ nombre, rutina:{ dias:a.rutina.dias } }), "Rutina modelo guardada")) closeSheet(); };
+  });
+}
+
+/* ----- Avisos a todos los alumnos ----- */
+const avisosVigentes = () => (S.avisos||[]).filter(v => v.hasta ? v.hasta >= TODAY : daysBetween(v.created_at.slice(0,10), TODAY) <= 7);
+function vAvisos(){
+  const en7 = iso(new Date(parse(TODAY).getTime()+7*86400000));
+  const n = activos().length;
+  return `${masTabs("avisos")}
+  <h2>Aviso a todos los alumnos</h2>
+  <form id="fav" class="card stack">
+    <label class="f">Mensaje<textarea id="av-msg" required maxlength="400" placeholder="Ej: El lunes 8 es feriado y el gym está cerrado. ¡Nos vemos el martes!"></textarea></label>
+    <label class="f">Que se vea en la app hasta<input id="av-hasta" type="date" value="${en7}" min="${TODAY}"></label>
+    <span class="small muted">Lo ven arriba de todo al abrir la app tus ${plural(n,"alumno activo","alumnos activos")}, y les llega como notificación a los que tienen los avisos activados.</span>
+    <button class="btn primary" type="submit" id="av-ok" style="justify-content:center">📢 Enviar a todos</button>
+  </form>
+  <h2>Avisos enviados</h2>
+  <div class="list">${(S.avisos||[]).length ? S.avisos.map(v=>{ const vig = avisosVigentes().includes(v);
+    return `<div class="row"><div class="main"><div class="name aviso-txt">${esc(v.mensaje)}</div><div class="muted small">Enviado el ${fdate(v.created_at.slice(0,10))} · ${vig ? `<span class="pill ok">Visible</span> hasta ${fdate(v.hasta)}` : "ya no se muestra"}</div></div><button class="btn sm danger" data-act="av-del" data-id="${esc(v.id)}" aria-label="Borrar aviso">✕</button></div>`; }).join("")
+   : `<div class="empty">Todavía no mandaste avisos.</div>`}</div>`;
+}
+document.addEventListener("submit", async e => {
+  if (e.target.id !== "fav") return;
+  e.preventDefault();
+  const mensaje = $("#av-msg").value.trim(), hasta = $("#av-hasta").value || TODAY;
+  if (!mensaje) return;
+  const b = $("#av-ok"); b.disabled = true; b.textContent = "Enviando…";
+  const { data, error } = await sb.from("avisos_generales").insert({ mensaje, hasta }).select().single();
+  if (error) { b.disabled = false; b.textContent = "📢 Enviar a todos"; return toast("No se pudo enviar: " + errMsg(error)); }
+  const r = await sb.functions.invoke("avisos-generales", { body:{ aviso_id:data.id } }).catch(e => ({ error:e }));
+  const n = r && !r.error && r.data ? r.data.enviados : null;
+  toast(n == null ? "Aviso publicado en la app" : n ? `Aviso enviado: llegó a ${plural(n,"celular","celulares")}` : "Aviso publicado. Ningún alumno tiene los avisos activados todavía.");
+  await recargar();
+});
+function borrarAviso(v){
+  if (!v) return;
+  openSheet("Borrar aviso", `<p>¿Borrar este aviso? Los alumnos dejan de verlo en la app.</p><p class="small muted">${esc(v.mensaje)}</p><div class="actions"><button class="btn danger" id="avb-ok">Borrar aviso</button></div>`, () => {
+    $("#avb-ok").onclick = async () => { if (await borrar("avisos_generales", v.id)) closeSheet(); };
   });
 }
 
@@ -839,6 +1049,12 @@ async function accionesExtra(act, t){
   const id = t.dataset.id;
   if (act==="ej-nuevo") ejercicioForm();
   else if (act==="ej-editar") ejercicioForm((S.biblio||[]).find(e=>e.id===id));
+  else if (act==="rm-nueva" || act==="rm-editar") editarModelo((S.modelos||[]).find(m=>m.id===id));
+  else if (act==="rm-asignar") asignarModelo((S.modelos||[]).find(m=>m.id===id));
+  else if (act==="rm-borrar") borrarModelo((S.modelos||[]).find(m=>m.id===id));
+  else if (act==="rm-usar") usarModelo(S.alumnos.get(id));
+  else if (act==="rm-desde") modeloDesdeAlumno(S.alumnos.get(id));
+  else if (act==="av-del") borrarAviso((S.avisos||[]).find(v=>v.id===id));
   else return false;
   return true;
 }
@@ -858,13 +1074,14 @@ async function subirVideo(f){
 function render(){
   if (S.role === "alumno") return renderAlumno();
   if (S.role !== "admin") return;
+  if (window.Crono) Crono.mostrar(false);
   $("#top").hidden = false; $("#tabs").hidden = false;
   const r = location.hash.slice(1) || "inicio";
-  const base = r.startsWith("alumno-") ? "alumnos" : (r==="reportes"||r==="ejercicios") ? "mas" : r;
+  const base = r.startsWith("alumno-") ? "alumnos" : ["reportes","ejercicios","rutinas","avisos"].includes(r) ? "mas" : r;
   document.querySelectorAll("#tabs a").forEach(a => { if (a.dataset.v===base) a.setAttribute("aria-current","page"); else a.removeAttribute("aria-current"); });
-  if (S.editRutina && document.activeElement && document.activeElement.dataset && document.activeElement.dataset.r) return;
+  if (S.editRutina && document.activeElement && document.activeElement.dataset && (document.activeElement.dataset.r || document.activeElement.id==="rm-nombre")) return;
   const focusSearch = document.activeElement && document.activeElement.id==="buscar"; const pos = focusSearch ? document.activeElement.selectionStart : 0;
-  $("#view").innerHTML = r==="alumnos" ? vAlumnos() : r.startsWith("alumno-") ? vAlumno(r.slice(7)) : r==="pagos" ? vPagos() : r==="asistencia" ? vAsistencia() : r==="reportes" ? vReportes() : r==="ejercicios" ? vEjercicios() : vInicio();
+  $("#view").innerHTML = r==="alumnos" ? vAlumnos() : r.startsWith("alumno-") ? vAlumno(r.slice(7)) : r==="pagos" ? vPagos() : r==="asistencia" ? vAsistencia() : r==="reportes" ? vReportes() : r==="ejercicios" ? vEjercicios() : r==="rutinas" ? vRutinas() : r==="avisos" ? vAvisos() : vInicio();
   if (focusSearch){ const b=$("#buscar"); if(b){ b.focus(); b.setSelectionRange(pos,pos);} }
   pintarPush(); pintarFotos();
 }
@@ -872,6 +1089,7 @@ window.addEventListener("hashchange", () => { S.editRutina=false; S.draft=null; 
 
 document.addEventListener("input", e => {
   if (e.target.id==="buscar"){ S.q = e.target.value; const l=$("#al-list"); if(l){ const tmp=document.createElement("div"); tmp.innerHTML=vAlumnos(); l.innerHTML=tmp.querySelector("#al-list").innerHTML; } }
+  if (e.target.id==="rm-nombre" && S.draft) S.draft.nombre = e.target.value;
   const r = e.target.dataset && e.target.dataset.r;
   if (r && S.draft){ const i=+e.target.dataset.i; if (r==="dia") S.draft.dias[i].nombre=e.target.value; else S.draft.dias[i].ejercicios[+e.target.dataset.j][r]=e.target.value; }
 });
@@ -910,14 +1128,15 @@ document.addEventListener("click", async e => {
   }
   else if (act==="copiar-inv") copy(invitacion(S.alumnos.get(id)));
   else if (act==="rt-copy") copy(rutinaTexto(S.alumnos.get(id)));
-  else if (act==="rt-edit"){ const a=S.alumnos.get(id); S.draft = JSON.parse(JSON.stringify((a.rutina&&a.rutina.dias&&a.rutina.dias.length)?a.rutina:{dias:[{nombre:"Día 1",ejercicios:[{nombre:"",series:"",reps:"",carga:""}]}]})); S.draft.alumnoId=id; S.editRutina=true; render(); }
+  else if (act==="rt-edit"){ const a=S.alumnos.get(id); S.draft = JSON.parse(JSON.stringify((a.rutina&&a.rutina.dias&&a.rutina.dias.length)?a.rutina:{dias:[{nombre:"Día 1",ejercicios:[{nombre:"",series:"",reps:"",carga:"",descanso:""}]}]})); S.draft.alumnoId=id; S.editRutina=true; render(); }
   else if (act==="rt-cancel"){ S.editRutina=false; S.draft=null; render(); }
-  else if (act==="rt-adddia"){ S.draft.dias.push({nombre:`Día ${S.draft.dias.length+1}`,ejercicios:[{nombre:"",series:"",reps:"",carga:""}]}); rerenderRt(); }
+  else if (act==="rt-adddia"){ S.draft.dias.push({nombre:`Día ${S.draft.dias.length+1}`,ejercicios:[{nombre:"",series:"",reps:"",carga:"",descanso:""}]}); rerenderRt(); }
   else if (act==="rt-deldia"){ S.draft.dias.splice(+t.dataset.i,1); rerenderRt(); }
-  else if (act==="rt-addex"){ S.draft.dias[+t.dataset.i].ejercicios.push({nombre:"",series:"",reps:"",carga:""}); rerenderRt(); const ins=document.querySelectorAll(`[data-r="nombre"][data-i="${t.dataset.i}"]`); ins[ins.length-1]?.focus(); }
+  else if (act==="rt-addex"){ S.draft.dias[+t.dataset.i].ejercicios.push({nombre:"",series:"",reps:"",carga:"",descanso:""}); rerenderRt(); const ins=document.querySelectorAll(`[data-r="nombre"][data-i="${t.dataset.i}"]`); ins[ins.length-1]?.focus(); }
   else if (act==="rt-delex"){ S.draft.dias[+t.dataset.i].ejercicios.splice(+t.dataset.j,1); rerenderRt(); }
   else if (act==="rt-save"){
-    const dias = S.draft.dias.map(d=>({nombre:d.nombre.trim()||"Día", ejercicios:d.ejercicios.filter(x=>x.nombre.trim()).map(x=>({nombre:x.nombre.trim(),series:String(x.series).trim(),reps:String(x.reps).trim(),carga:String(x.carga).trim()}))})).filter(d=>d.ejercicios.length);
+    const dias = S.draft.dias.map(d=>({nombre:d.nombre.trim()||"Día", ejercicios:d.ejercicios.filter(x=>x.nombre.trim()).map(x=>({nombre:x.nombre.trim(),series:String(x.series).trim(),reps:String(x.reps).trim(),carga:String(x.carga??"").trim(),descanso:String(x.descanso??"").trim()}))})).filter(d=>d.ejercicios.length);
+    if (S.draft.modelo) return guardarModelo(dias);
     const aid = S.draft.alumnoId; S.editRutina=false; S.draft=null;
     await run(() => sb.from("alumnos").update({ rutina:{dias}, rutina_actualizada:TODAY }).eq("id", aid), "Rutina guardada");
   }
