@@ -206,3 +206,4 @@ body:has(.cr-fab) .wrap{padding-bottom:96px}
 .hola h2{margin:0}
 .avatar-btn{position:relative;background:none;border:0;padding:0;cursor:pointer;border-radius:50%;flex:none}
 .avatar-cam{position:absolute;right:-4px;bottom:-4px;width:24px;height:24px;border-radius:50%;background:var(--accent-2);display:grid;place-items:center;font-size:12px;box-shadow:0 0 0 2px var(--bg, #0b0614)}
+.pill.avisado{background:var(--accent-soft);color:var(--accent-2);border:1px solid rgba(168,85,247,.45);font-weight:500;margin-top:4px;white-space:normal}

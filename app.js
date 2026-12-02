@@ -223,6 +223,19 @@ async function cargarExtras(){
   S.medic = m.data || []; S.cargas = c.data || []; S.biblio = b.data || []; S.fotos = ft.data || [];
   S.avisos = av.data || []; S.modelos = rm.data || [];
 }
+// Mails de cuota ya enviados (48 hs antes o cuota vencida) para el vencimiento actual de cada alumno.
+async function cargarAvisados(){
+  const { data } = await sb.rpc("avisos_deuda");
+  S.avisados = new Map();
+  (data||[]).forEach(x => { const prev = S.avisados.get(x.alumno_id); if (!prev || x.enviado_at > prev.enviado_at) S.avisados.set(x.alumno_id, x); });
+}
+const fechaAviso = ts => new Date(ts).toLocaleDateString("es-AR",{day:"numeric",month:"short",timeZone:"America/Argentina/Buenos_Aires"});
+function avisado(a){
+  const x = S.avisados && S.avisados.get(a.id);
+  if (!x || x.vence !== a.vence) return "";
+  return `<span class="pill avisado" title="${x.tipo==="vencida"?"Se le mandó el mail de cuota vencida":"Se le mandó el mail de que vence en 2 días"}">✉️ Avisado de la deuda · ${esc(fechaAviso(x.enviado_at))}</span>`;
+}
+
 async function cargarAdmin(){
   const desde = iso(new Date(Date.now()-120*86400000));
   const [a, p, s, f] = await Promise.all([
@@ -230,7 +243,7 @@ async function cargarAdmin(){
     sb.from("pagos").select("*").order("fecha",{ascending:false}).order("created_at",{ascending:false}).limit(1000),
     sb.from("asistencias").select("*").gte("fecha", desde),
     sb.from("archivos").select("*").order("created_at",{ascending:false}),
-    cargarConfig(), cargarExtras()
+    cargarConfig(), cargarExtras(), cargarAvisados()
   ]);
   const err = a.error || p.error || s.error || f.error;
   S.archivos = f.data || [];
@@ -445,7 +458,7 @@ function vInicio(){
   <h2>Para cobrar</h2>
   <div class="list">${cobrar.length ? cobrar.map(([a,e])=>{
     const wa = waLink(a.telefono, recordatorio(a));
-    return `<div class="row">${avatar(a)}<div class="main"><div class="name">${esc(a.nombre)}</div><span class="pill ${e.k}">${esc(e.t)}</span> <span class="muted small num">${money(a.cuota)}</span></div>
+    return `<div class="row">${avatar(a)}<div class="main"><div class="name">${esc(a.nombre)}</div><span class="pill ${e.k}">${esc(e.t)}</span> <span class="muted small num">${money(a.cuota)}</span>${avisado(a)?`<div>${avisado(a)}</div>`:""}</div>
     <div class="actions">${wa?`<a class="btn sm" href="${esc(wa)}" target="_blank" rel="noopener">Avisar</a>`:`<button class="btn sm" data-act="copiar-rec" data-id="${esc(a.id)}">Aviso</button>`}<button class="btn sm primary" data-act="pago" data-id="${esc(a.id)}">Cobrar</button></div></div>`}).join("")
     : `<div class="empty">${al.length ? "Nadie debe la cuota. Todos tus alumnos están al día." : "Empezá cargando tus alumnos con <b>Nuevo alumno</b>."}</div>`}</div>
   ${cumplesInicio()}`;
@@ -459,7 +472,7 @@ function vAlumnos(){
   return `<h2>Alumnos</h2>
   <div class="toolbar"><input id="buscar" type="search" placeholder="Buscar por nombre, teléfono o email" value="${esc(S.q)}"><button class="btn primary" data-act="nuevo">Nuevo alumno</button></div>
   <div class="chips" style="margin-bottom:10px">${chip("todos","Activos")}${chip("ok","Al día")}${chip("warn","Por vencer")}${chip("bad","Vencidos")}${chip("off","Inactivos")}</div>
-  <div class="list" id="al-list">${list.length ? list.map(a=>{const e=estado(a); return `<div class="row link" data-go="alumno-${esc(a.id)}" tabindex="0">${avatar(a)}<div class="main"><div class="name">${esc(a.nombre)}</div><div class="muted small">${esc(a.plan||"")}${a.vence?` · pagado hasta ${fdate(a.vence)}`:""}</div></div><span class="pill ${e.k}">${esc(e.t)}</span></div>`}).join("")
+  <div class="list" id="al-list">${list.length ? list.map(a=>{const e=estado(a); return `<div class="row link" data-go="alumno-${esc(a.id)}" tabindex="0">${avatar(a)}<div class="main"><div class="name">${esc(a.nombre)}</div><div class="muted small">${esc(a.plan||"")}${a.vence?` · pagado hasta ${fdate(a.vence)}`:""}</div>${avisado(a)}</div><span class="pill ${e.k}">${esc(e.t)}</span></div>`}).join("")
    : `<div class="empty">${S.alumnos.size ? "Ningún alumno coincide con el filtro." : "Todavía no cargaste alumnos. Tocá <b>Nuevo alumno</b> para empezar."}</div>`}</div>`;
 }
 
@@ -498,7 +511,7 @@ function vAlumno(id){
   const waInv = a.email ? waLink(a.telefono, invitacion(a)) : null;
   const pend = a.pendiente ? `<div class="notice"><span><b>Registro pendiente.</b> Se anotó desde la app y falta confirmar su alta.</span><button class="btn sm primary" data-act="nuevo-confirmar" data-id="${esc(id)}">Confirmar</button></div>` : "";
   return `<p style="margin:10px 0 0"><a href="#alumnos" class="muted small">← Alumnos</a></p>${pend}
-  <div style="display:flex;gap:12px;align-items:center;margin-top:8px">${avatar(a,true)}<div style="min-width:0"><h2 style="margin:0">${esc(a.nombre)}</h2><span class="pill ${e.k}">${esc(e.t)}</span> <button class="linkbtn small" data-pact="perfil-foto" data-id="${esc(id)}">Cambiar foto</button></div></div>
+  <div style="display:flex;gap:12px;align-items:center;margin-top:8px">${avatar(a,true)}<div style="min-width:0"><h2 style="margin:0">${esc(a.nombre)}</h2><span class="pill ${e.k}">${esc(e.t)}</span> ${avisado(a)} <button class="linkbtn small" data-pact="perfil-foto" data-id="${esc(id)}">Cambiar foto</button></div></div>
   <div class="card" style="margin-top:12px"><div class="grid2 small">
     <div><span class="muted">Plan</span><br>${esc(a.plan||"—")}</div><div><span class="muted">Cuota</span><br><span class="num">${money(a.cuota)}</span></div>
     <div><span class="muted">Pagado hasta</span><br>${a.vence?fdate(a.vence):"Sin pagos"} <button class="linkbtn" data-act="vence" data-id="${esc(id)}">Corregir</button></div><div><span class="muted">Asistencias (30 días)</span><br><span class="num">${vino}</span></div>
@@ -835,7 +848,7 @@ function vReportes(){
   <div class="card stack" style="margin-top:10px"><b>Cobrado por mes</b>${barChart(seis)}
     ${Object.keys(porMedio).length?`<div class="small muted">${Object.entries(porMedio).map(([k,v])=>`${esc(k)}: <span class="num">${money(v)}</span>`).join(" · ")}</div>`:""}</div>
   <h2>Deudores hoy <span class="muted small" style="font-family:var(--font-body);text-transform:none;letter-spacing:0">${deud.length} · al menos ${money(deud.reduce((s,[a])=>s+(a.cuota||0),0))}</span></h2>
-  <div class="list">${deud.length?deud.map(([a,e])=>{ const wa=waLink(a.telefono, recordatorio(a)); return `<div class="row"><div class="main"><div class="name">${esc(a.nombre)}</div><div class="muted small">${esc(e.t)} · ${money(a.cuota)}</div></div><div class="actions">${wa?`<a class="btn sm" href="${esc(wa)}" target="_blank" rel="noopener">Avisar</a>`:""}<button class="btn sm primary" data-act="pago" data-id="${esc(a.id)}">Cobrar</button></div></div>`; }).join(""):`<div class="empty">No hay deudores. Todos están al día.</div>`}</div>
+  <div class="list">${deud.length?deud.map(([a,e])=>{ const wa=waLink(a.telefono, recordatorio(a)); return `<div class="row"><div class="main"><div class="name">${esc(a.nombre)}</div><div class="muted small">${esc(e.t)} · ${money(a.cuota)}</div>${avisado(a)}</div><div class="actions">${wa?`<a class="btn sm" href="${esc(wa)}" target="_blank" rel="noopener">Avisar</a>`:""}<button class="btn sm primary" data-act="pago" data-id="${esc(a.id)}">Cobrar</button></div></div>`; }).join(""):`<div class="empty">No hay deudores. Todos están al día.</div>`}</div>
   <h2>Dejaron de venir <span class="muted small" style="font-family:var(--font-body);text-transform:none;letter-spacing:0">más de 14 días sin asistir</span></h2>
   <div class="list">${ausentes.length?ausentes.map(([a,u])=>{ const wa=waLink(a.telefono, `Hola ${a.nombre.split(" ")[0]}! Te extrañamos en ${GYM}. ¿Cómo andás? ¿Te esperamos esta semana?`); return `<div class="row link" data-go="alumno-${esc(a.id)}" tabindex="0"><div class="main"><div class="name">${esc(a.nombre)}</div><div class="muted small">${u?`Última vez: ${fdate(u)} (hace ${daysBetween(u,TODAY)} días)`:"Nunca registró asistencia"}</div></div>${wa?`<a class="btn sm" href="${esc(wa)}" target="_blank" rel="noopener">Escribirle</a>`:""}</div>`; }).join(""):`<div class="empty">Todos tus alumnos activos vinieron en las últimas dos semanas.</div>`}</div>
   <h2>Altas del mes <span class="muted small" style="font-family:var(--font-body);text-transform:none;letter-spacing:0">${altas.length}</span></h2>
