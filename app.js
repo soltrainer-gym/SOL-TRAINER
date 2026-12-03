@@ -343,8 +343,9 @@ function alumnoForm(a){
       <label class="f">Objetivo<input id="fa-obj" value="${esc(a.objetivo)}" placeholder="Hipertrofia, bajar peso…"></label>
       <label class="f">Fecha de nacimiento<input id="fa-nac" type="date" value="${esc(a.nacimiento||"")}"></label>
       <label class="f">Plan<select id="fa-plan">${[...PLANES.map(x=>x[0]), ...(a.plan && !PLANES.some(x=>x[0]===a.plan) ? [a.plan] : [])].map(pl=>`<option ${pl===a.plan?"selected":""}>${esc(pl)}</option>`).join("")}</select></label>
-      <label class="f">Cuota mensual ($)<input id="fa-cuota" inputmode="numeric" value="${esc(a.cuota)}" placeholder="25000"></label>
+      <label class="f">Cuota mensual ($)<input id="fa-cuota" inputmode="numeric" value="${esc(a.cuota||"")}" placeholder="25000" required></label>
     </div>
+    <span class="small muted" id="fa-cuota-aviso" style="margin-top:-4px">La cuota es obligatoria.</span>
     ${n ? `<div class="card stack small"><label style="display:flex;gap:8px;align-items:center;font-size:15px"><input type="checkbox" id="fa-pago" style="width:auto" checked> Ya pagó la primera cuota</label>
       <div class="grid2"><label class="f">Medio de pago<select id="fa-medio"><option>Efectivo</option><option>Transferencia</option></select></label>
       <label class="f">Si no pagó, la cuota vence el<input id="fa-vence" type="date" value="${TODAY}"></label></div>
@@ -360,6 +361,11 @@ function alumnoForm(a){
       e.preventDefault();
       const data = { nombre:$("#fa-nombre").value.trim(), email:$("#fa-email").value.trim().toLowerCase()||null, telefono:$("#fa-tel").value.trim(), objetivo:$("#fa-obj").value.trim(), nacimiento:$("#fa-nac").value||null, plan:$("#fa-plan").value.trim(), cuota:Number($("#fa-cuota").value.replace(/\D/g,""))||0, notas:$("#fa-notas").value.trim() };
       if (!data.nombre) return;
+      if (!(data.cuota > 0)) {
+        const av = $("#fa-cuota-aviso"); av.className = "notice err small"; av.style.marginTop = "0";
+        av.innerHTML = "<span><b>Falta el valor de la cuota.</b> No puede quedar en $0.</span>";
+        $("#fa-cuota").focus(); return toast("Cargá el valor de la cuota");
+      }
       if (n) {
         const pagoYa = $("#fa-pago").checked;
         data.vence = pagoYa ? null : ($("#fa-vence").value || null);
@@ -467,7 +473,7 @@ function confirmarNuevo(a){
     ${saludCard(a, false)}<div class="card small"><b>${esc(a.nombre)}</b><br>${esc(a.email||"")}${a.telefono?` · ${esc(a.telefono)}`:""}${a.nacimiento?`<br>Nació el ${fdate(a.nacimiento)}`:""}${a.objetivo?`<br>Objetivo: ${esc(a.objetivo)}`:""}${a.notas?`<br>Notas: ${esc(a.notas)}`:""}${a.medio_pago?`<br>Va a pagar en <b>${esc(a.medio_pago.toLowerCase())}</b>`:""}</div>
     <div class="grid2">
       <label class="f">Plan<select id="fn-plan">${[...PLANES.map(x=>x[0]), ...(a.plan && !PLANES.some(x=>x[0]===a.plan) ? [a.plan] : [])].map(pl=>`<option ${pl===a.plan?"selected":""}>${esc(pl)}</option>`).join("")}</select></label>
-      <label class="f">Cuota mensual ($)<input id="fn-cuota" inputmode="numeric" value="${esc(a.cuota||"")}" placeholder="25000"></label>
+      <label class="f">Cuota mensual ($)<input id="fn-cuota" inputmode="numeric" value="${esc(a.cuota||"")}" placeholder="25000" required></label>
     </div>
     <span class="small muted" id="fn-cuota-aviso" style="margin-top:-4px">Para confirmar el alta tenés que cargar el valor de la cuota.</span>
     <div class="card stack small"><label style="display:flex;gap:8px;align-items:center;font-size:15px"><input type="checkbox" id="fn-pago" style="width:auto" checked> Ya pagó la primera cuota</label>
