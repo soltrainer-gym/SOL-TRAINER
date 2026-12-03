@@ -206,13 +206,41 @@ function vLogin(modo = "entrar", aviso = ""){
     else r = await sb.auth.updateUser({ password });
     btn.disabled = false;
     if (r.error) {
-      const m = /Invalid login/i.test(r.error.message) ? "Email o contraseña incorrectos." : /confirm/i.test(r.error.message) ? "Todavía no confirmaste tu email. Revisá tu correo (también en spam)." : r.error.message;
-      return vLogin(modo, esc(m));
+      if (/not confirmed/i.test(r.error.message)) { vLogin("entrar", `Todavía no confirmaste tu email. Buscá el mail de Sol Trainer (también en spam o promociones) y tocá el link.<br><button type="button" class="linkbtn" id="reenviar">Mandarme el mail de nuevo</button>`); return reenvioListo(email); }
+      // Se muestra arriba del formulario sin borrar lo que ya escribió (datos y cuestionario).
+      const f = $("#flog"), sub = f.querySelector(".sub"); let n = f.querySelector(".notice"); if (!n) { n = document.createElement("div"); sub.after(n); }
+      n.className = "notice err"; n.textContent = errorAuth(r.error.message); n.scrollIntoView({ block:"center" }); return;
     }
-    if (modo==="crear" && !r.data.session) return vLogin("entrar", "Te mandamos un email para confirmar la cuenta. Tocá el link y después ingresá acá.");
+    // Si el email ya tenía cuenta, Supabase responde "ok" pero no manda ningún mail.
+    if (modo==="crear" && r.data.user && Array.isArray(r.data.user.identities) && !r.data.user.identities.length) { vLogin("entrar", "Ese email ya tiene una cuenta. Ingresá con tu contraseña o tocá <b>Me olvidé la contraseña</b>."); $("#l-email").value = email; return; }
+    if (modo==="crear" && !r.data.session) { vLogin("entrar", `Te mandamos un email para confirmar la cuenta. Tocá el link y después ingresá acá. Si no te llega, mirá en spam.<br><button type="button" class="linkbtn" id="reenviar">No me llegó, mandarlo de nuevo</button>`); return reenvioListo(email); }
     if (modo==="olvido") return vLogin("entrar", "Si ese email tiene cuenta, te llegó un link para elegir una contraseña nueva.");
     if (modo==="nueva") toast("Contraseña actualizada");
     iniciar();
+  };
+}
+
+// Mensajes de Supabase en castellano.
+function errorAuth(m){
+  m = String(m||"");
+  if (/Invalid login/i.test(m)) return "Email o contraseña incorrectos.";
+  if (/already registered|already been registered/i.test(m)) return "Ese email ya tiene una cuenta. Ingresá o tocá \"Me olvidé la contraseña\".";
+  if (/rate limit|only request this after|too many/i.test(m)) return "Hiciste muchos intentos seguidos. Esperá un minuto y probá de nuevo.";
+  if (/at least 6|password should/i.test(m)) return "La contraseña tiene que tener al menos 6 caracteres.";
+  if (/should be different/i.test(m)) return "La contraseña nueva tiene que ser distinta de la anterior.";
+  if (/invalid format|valid email|Unable to validate email/i.test(m)) return "Revisá el email, parece que está mal escrito.";
+  if (/expired|invalid.*(link|token)|otp/i.test(m)) return "El link ya venció. Pedí uno nuevo.";
+  if (/fetch|network/i.test(m)) return "No hay conexión. Revisá internet y probá de nuevo.";
+  return m;
+}
+function reenvioListo(email){
+  const b = $("#reenviar"); if ($("#l-email")) $("#l-email").value = email || ""; if (!b) return;
+  b.onclick = async () => {
+    const em = ($("#l-email") && $("#l-email").value.trim()) || email; if (!em) return toast("Escribí tu email");
+    b.disabled = true;
+    const { error } = await sb.auth.resend({ type:"signup", email:em, options:{ emailRedirectTo: APP_URL } });
+    b.disabled = false;
+    toast(error ? errorAuth(error.message) : "Listo, te lo mandamos de nuevo. Mirá también en spam.");
   };
 }
 
@@ -343,8 +371,9 @@ function alumnoForm(a){
       <label class="f">Objetivo<input id="fa-obj" value="${esc(a.objetivo)}" placeholder="Hipertrofia, bajar peso…"></label>
       <label class="f">Fecha de nacimiento<input id="fa-nac" type="date" value="${esc(a.nacimiento||"")}"></label>
       <label class="f">Plan<select id="fa-plan">${[...PLANES.map(x=>x[0]), ...(a.plan && !PLANES.some(x=>x[0]===a.plan) ? [a.plan] : [])].map(pl=>`<option ${pl===a.plan?"selected":""}>${esc(pl)}</option>`).join("")}</select></label>
-      <label class="f">Cuota mensual ($)<input id="fa-cuota" inputmode="numeric" value="${esc(a.cuota)}" placeholder="25000"></label>
+      <label class="f">Cuota mensual ($)<input id="fa-cuota" inputmode="numeric" value="${esc(a.cuota||"")}" placeholder="25000" required></label>
     </div>
+    <span class="small muted" id="fa-cuota-aviso" style="margin-top:-4px">La cuota es obligatoria.</span>
     ${n ? `<div class="card stack small"><label style="display:flex;gap:8px;align-items:center;font-size:15px"><input type="checkbox" id="fa-pago" style="width:auto" checked> Ya pagó la primera cuota</label>
       <div class="grid2"><label class="f">Medio de pago<select id="fa-medio"><option>Efectivo</option><option>Transferencia</option></select></label>
       <label class="f">Si no pagó, la cuota vence el<input id="fa-vence" type="date" value="${TODAY}"></label></div>
@@ -360,6 +389,11 @@ function alumnoForm(a){
       e.preventDefault();
       const data = { nombre:$("#fa-nombre").value.trim(), email:$("#fa-email").value.trim().toLowerCase()||null, telefono:$("#fa-tel").value.trim(), objetivo:$("#fa-obj").value.trim(), nacimiento:$("#fa-nac").value||null, plan:$("#fa-plan").value.trim(), cuota:Number($("#fa-cuota").value.replace(/\D/g,""))||0, notas:$("#fa-notas").value.trim() };
       if (!data.nombre) return;
+      if (!(data.cuota > 0)) {
+        const av = $("#fa-cuota-aviso"); av.className = "notice err small"; av.style.marginTop = "0";
+        av.innerHTML = "<span><b>Falta el valor de la cuota.</b> No puede quedar en $0.</span>";
+        $("#fa-cuota").focus(); return toast("Cargá el valor de la cuota");
+      }
       if (n) {
         const pagoYa = $("#fa-pago").checked;
         data.vence = pagoYa ? null : ($("#fa-vence").value || null);
@@ -416,7 +450,9 @@ function pagoForm(alumnoId){
     $("#fp").onsubmit = async e => {
       e.preventDefault();
       const a = S.alumnos.get($("#fp-al").value);
-      const ok = await run(() => sb.rpc("registrar_pago", { p_alumno:a.id, p_monto:Number($("#fp-monto").value.replace(/\D/g,""))||0, p_fecha:$("#fp-fecha").value||TODAY, p_medio:$("#fp-medio").value, p_meses:Number($("#fp-meses").value) }), `Pago de ${a.nombre} registrado`);
+      const monto = Number($("#fp-monto").value.replace(/\D/g,""))||0;
+      if (!monto) { $("#fp-monto").focus(); return toast("Cargá el monto que pagó"); }
+      const ok = await run(() => sb.rpc("registrar_pago", { p_alumno:a.id, p_monto:monto, p_fecha:$("#fp-fecha").value||TODAY, p_medio:$("#fp-medio").value, p_meses:Number($("#fp-meses").value) }), `Pago de ${a.nombre} registrado`);
       if (ok) closeSheet();
     };
   });
@@ -467,7 +503,7 @@ function confirmarNuevo(a){
     ${saludCard(a, false)}<div class="card small"><b>${esc(a.nombre)}</b><br>${esc(a.email||"")}${a.telefono?` · ${esc(a.telefono)}`:""}${a.nacimiento?`<br>Nació el ${fdate(a.nacimiento)}`:""}${a.objetivo?`<br>Objetivo: ${esc(a.objetivo)}`:""}${a.notas?`<br>Notas: ${esc(a.notas)}`:""}${a.medio_pago?`<br>Va a pagar en <b>${esc(a.medio_pago.toLowerCase())}</b>`:""}</div>
     <div class="grid2">
       <label class="f">Plan<select id="fn-plan">${[...PLANES.map(x=>x[0]), ...(a.plan && !PLANES.some(x=>x[0]===a.plan) ? [a.plan] : [])].map(pl=>`<option ${pl===a.plan?"selected":""}>${esc(pl)}</option>`).join("")}</select></label>
-      <label class="f">Cuota mensual ($)<input id="fn-cuota" inputmode="numeric" value="${esc(a.cuota||"")}" placeholder="25000"></label>
+      <label class="f">Cuota mensual ($)<input id="fn-cuota" inputmode="numeric" value="${esc(a.cuota||"")}" placeholder="25000" required></label>
     </div>
     <span class="small muted" id="fn-cuota-aviso" style="margin-top:-4px">Para confirmar el alta tenés que cargar el valor de la cuota.</span>
     <div class="card stack small"><label style="display:flex;gap:8px;align-items:center;font-size:15px"><input type="checkbox" id="fn-pago" style="width:auto" checked> Ya pagó la primera cuota</label>
