@@ -206,13 +206,41 @@ function vLogin(modo = "entrar", aviso = ""){
     else r = await sb.auth.updateUser({ password });
     btn.disabled = false;
     if (r.error) {
-      const m = /Invalid login/i.test(r.error.message) ? "Email o contraseña incorrectos." : /confirm/i.test(r.error.message) ? "Todavía no confirmaste tu email. Revisá tu correo (también en spam)." : r.error.message;
-      return vLogin(modo, esc(m));
+      if (/not confirmed/i.test(r.error.message)) { vLogin("entrar", `Todavía no confirmaste tu email. Buscá el mail de Sol Trainer (también en spam o promociones) y tocá el link.<br><button type="button" class="linkbtn" id="reenviar">Mandarme el mail de nuevo</button>`); return reenvioListo(email); }
+      // Se muestra arriba del formulario sin borrar lo que ya escribió (datos y cuestionario).
+      const f = $("#flog"), sub = f.querySelector(".sub"); let n = f.querySelector(".notice"); if (!n) { n = document.createElement("div"); sub.after(n); }
+      n.className = "notice err"; n.textContent = errorAuth(r.error.message); n.scrollIntoView({ block:"center" }); return;
     }
-    if (modo==="crear" && !r.data.session) return vLogin("entrar", "Te mandamos un email para confirmar la cuenta. Tocá el link y después ingresá acá.");
+    // Si el email ya tenía cuenta, Supabase responde "ok" pero no manda ningún mail.
+    if (modo==="crear" && r.data.user && Array.isArray(r.data.user.identities) && !r.data.user.identities.length) { vLogin("entrar", "Ese email ya tiene una cuenta. Ingresá con tu contraseña o tocá <b>Me olvidé la contraseña</b>."); $("#l-email").value = email; return; }
+    if (modo==="crear" && !r.data.session) { vLogin("entrar", `Te mandamos un email para confirmar la cuenta. Tocá el link y después ingresá acá. Si no te llega, mirá en spam.<br><button type="button" class="linkbtn" id="reenviar">No me llegó, mandarlo de nuevo</button>`); return reenvioListo(email); }
     if (modo==="olvido") return vLogin("entrar", "Si ese email tiene cuenta, te llegó un link para elegir una contraseña nueva.");
     if (modo==="nueva") toast("Contraseña actualizada");
     iniciar();
+  };
+}
+
+// Mensajes de Supabase en castellano.
+function errorAuth(m){
+  m = String(m||"");
+  if (/Invalid login/i.test(m)) return "Email o contraseña incorrectos.";
+  if (/already registered|already been registered/i.test(m)) return "Ese email ya tiene una cuenta. Ingresá o tocá \"Me olvidé la contraseña\".";
+  if (/rate limit|only request this after|too many/i.test(m)) return "Hiciste muchos intentos seguidos. Esperá un minuto y probá de nuevo.";
+  if (/at least 6|password should/i.test(m)) return "La contraseña tiene que tener al menos 6 caracteres.";
+  if (/should be different/i.test(m)) return "La contraseña nueva tiene que ser distinta de la anterior.";
+  if (/invalid format|valid email|Unable to validate email/i.test(m)) return "Revisá el email, parece que está mal escrito.";
+  if (/expired|invalid.*(link|token)|otp/i.test(m)) return "El link ya venció. Pedí uno nuevo.";
+  if (/fetch|network/i.test(m)) return "No hay conexión. Revisá internet y probá de nuevo.";
+  return m;
+}
+function reenvioListo(email){
+  const b = $("#reenviar"); if ($("#l-email")) $("#l-email").value = email || ""; if (!b) return;
+  b.onclick = async () => {
+    const em = ($("#l-email") && $("#l-email").value.trim()) || email; if (!em) return toast("Escribí tu email");
+    b.disabled = true;
+    const { error } = await sb.auth.resend({ type:"signup", email:em, options:{ emailRedirectTo: APP_URL } });
+    b.disabled = false;
+    toast(error ? errorAuth(error.message) : "Listo, te lo mandamos de nuevo. Mirá también en spam.");
   };
 }
 
@@ -422,7 +450,9 @@ function pagoForm(alumnoId){
     $("#fp").onsubmit = async e => {
       e.preventDefault();
       const a = S.alumnos.get($("#fp-al").value);
-      const ok = await run(() => sb.rpc("registrar_pago", { p_alumno:a.id, p_monto:Number($("#fp-monto").value.replace(/\D/g,""))||0, p_fecha:$("#fp-fecha").value||TODAY, p_medio:$("#fp-medio").value, p_meses:Number($("#fp-meses").value) }), `Pago de ${a.nombre} registrado`);
+      const monto = Number($("#fp-monto").value.replace(/\D/g,""))||0;
+      if (!monto) { $("#fp-monto").focus(); return toast("Cargá el monto que pagó"); }
+      const ok = await run(() => sb.rpc("registrar_pago", { p_alumno:a.id, p_monto:monto, p_fecha:$("#fp-fecha").value||TODAY, p_medio:$("#fp-medio").value, p_meses:Number($("#fp-meses").value) }), `Pago de ${a.nombre} registrado`);
       if (ok) closeSheet();
     };
   });
