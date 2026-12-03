@@ -98,6 +98,71 @@ async function subirArchivo(alumnoId){
   await cargarAdmin();
 }
 
+/* =================== Cuestionario de salud =================== */
+// Cada respuesta: false = No; texto (puede ser "") = Sí, con el detalle que escribió.
+const SALUD = [
+  ["lesiones","Lesión","¿Tenés o tuviste alguna lesión o dolor? (rodilla, espalda, hombro…)","¿Cuál y dónde?"],
+  ["cirugias","Cirugía","¿Te operaron de algo?","¿De qué y cuándo?"],
+  ["corazon","Corazón","¿Tenés algún problema del corazón?","¿Cuál?"],
+  ["presion","Presión","¿Tenés presión alta o baja?","¿Alta o baja? ¿Tomás algo?"],
+  ["respira","Respiratorio","¿Tenés asma u otro problema respiratorio?","Contanos"],
+  ["diabetes","Diabetes","¿Tenés diabetes?","¿De qué tipo? ¿Usás insulina?"],
+  ["mareos","Mareos o desmayos","¿Alguna vez te mareaste, desmayaste o te faltó mucho el aire haciendo ejercicio?","¿Cuándo pasó?"],
+  ["medicacion","Medicación","¿Tomás alguna medicación de forma habitual?","¿Cuál?"],
+  ["embarazo","Embarazo","¿Estás embarazada o tuviste un parto hace poco?","¿De cuántos meses o hace cuánto?"],
+  ["otra","Otra condición","¿Hay alguna otra condición de salud que el profe tenga que saber?","Contanos"]
+];
+function saludCampos(prev){
+  const r = (prev && prev.r) || {};
+  return `<div class="sq-list">${SALUD.map(([k,,preg,ph])=>{ const v = r[k]; const si = typeof v==="string", no = v===false;
+    return `<div class="sq"><div class="sq-q">${esc(preg)}</div>
+      <div class="sq-op"><label><input type="radio" name="sq-${k}" value="no" required ${no?"checked":""}> No</label><label><input type="radio" name="sq-${k}" value="si" ${si?"checked":""}> Sí</label></div>
+      <input class="sq-det" id="sq-d-${k}" placeholder="${esc(ph)}" maxlength="200" value="${si?esc(v):""}" ${si?"":"hidden"}></div>`; }).join("")}</div>`;
+}
+function leerSalud(root){
+  const r = {};
+  for (const [k] of SALUD) {
+    const v = root.querySelector(`input[name="sq-${k}"]:checked`);
+    if (!v) return null;
+    r[k] = v.value==="si" ? (root.querySelector(`#sq-d-${k}`).value.trim()) : false;
+  }
+  return { fecha:TODAY, r };
+}
+document.addEventListener("change", e => {
+  const t = e.target; if (!t.name || !t.name.startsWith("sq-")) return;
+  const d = document.getElementById("sq-d-" + t.name.slice(3)); if (!d) return;
+  d.hidden = t.value !== "si"; if (!d.hidden) d.focus();
+});
+const saludMarcas = a => (a && a.salud && a.salud.r) ? SALUD.filter(([k])=>typeof a.salud.r[k]==="string").map(([k,corto])=>[corto, a.salud.r[k]]) : [];
+// Cartelito rojo para listas: solo si declaró algo.
+function saludPill(a){
+  const m = saludMarcas(a); if (!m.length) return "";
+  return `<span class="pill bad salud-pill" title="${esc(m.map(([c,d])=>d?`${c}: ${d}`:c).join(" · "))}">⚠️ Salud: ${esc(m.map(x=>x[0]).join(", "))}</span>`;
+}
+function saludCard(a, admin){
+  const m = saludMarcas(a);
+  const btn = admin ? `<button class="linkbtn small" data-act="salud-editar" data-id="${esc(a.id)}">${a.salud?"Editar":"Completar acá"}</button>` : "";
+  if (!a.salud) return `<div class="card small salud-card"><b>Cuestionario de salud</b> ${btn}<div class="muted" style="margin-top:4px">Todavía no lo completó. ${a.email?"Se lo pedimos la próxima vez que abra la app.":"Como no usa la app, podés completarlo vos con lo que te cuente."}</div></div>`;
+  if (!m.length) return `<div class="card small salud-card"><b>Cuestionario de salud</b> ${btn}<div style="margin-top:4px">✅ No declaró ninguna condición.<span class="muted"> Respondido el ${fdate(a.salud.fecha)}.</span></div></div>`;
+  return `<div class="card small salud-card alerta"><b>⚠️ A tener en cuenta (salud)</b> ${btn}
+    <ul>${m.map(([c,d])=>`<li><b>${esc(c)}</b>${d?`: ${esc(d)}`:""}</li>`).join("")}</ul><div class="muted">Respondido el ${fdate(a.salud.fecha)}.</div></div>`;
+}
+function saludFormAdmin(a){
+  openSheet("Cuestionario de salud", `<form id="fsq" class="stack"><p class="small muted" style="margin:0">De ${esc(a.nombre)}. Marcá lo que te contó.</p>${saludCampos(a.salud)}<button class="btn primary" type="submit" style="justify-content:center">Guardar</button></form>`, () => {
+    $("#fsq").onsubmit = async e => { e.preventDefault(); const salud = leerSalud(e.target); if (!salud) return toast("Respondé todas las preguntas");
+      if (await guardar("alumnos", { salud }, a.id)) { closeSheet(); await cargarAdmin(); } };
+  });
+}
+async function guardarSaludAlumno(form, btn){
+  const salud = leerSalud(form); if (!salud) return toast("Respondé todas las preguntas");
+  btn.disabled = true;
+  const { error } = await sb.rpc("guardar_salud", { p: salud });
+  btn.disabled = false;
+  if (error) return toast("No se pudo guardar: " + errMsg(error));
+  closeSheet(); toast("¡Gracias! Se lo pasamos al profe."); cargarAlumno();
+}
+const SALUD_INTRO = `Es para que el profe pueda cuidarte y armar tu rutina según cómo estás. Las respuestas las ve solo el profe.`;
+
 /* =================== LOGIN =================== */
 function vLogin(modo = "entrar", aviso = ""){
   if (window.Crono) Crono.mostrar(false);
@@ -114,7 +179,7 @@ function vLogin(modo = "entrar", aviso = ""){
     <label class="f">Plan<select id="l-plan">${PLANES.map(x=>`<option>${esc(x[0])}</option>`).join("")}</select></label>
     <div class="small muted" id="l-cuota"></div>
     <label class="f">¿Cómo vas a pagar la cuota?<select id="l-medio"><option>Efectivo</option><option>Transferencia</option></select></label>
-    <label class="f">Lesiones, salud o apto médico (opcional)<textarea id="l-notas" placeholder="Ej.: lesión de rodilla, tengo apto médico"></textarea></label>` : ""}
+    <div class="sq-box"><b>Cuestionario de salud</b><p class="small muted" style="margin:2px 0 8px">${SALUD_INTRO}</p>${saludCampos()}</div>` : ""}
     ${modo!=="nueva" ? `<label class="f">Email<input id="l-email" type="email" autocomplete="email" required></label>` : ""}
     ${modo!=="olvido" ? `<label class="f">Contraseña<input id="l-pass" type="password" minlength="6" autocomplete="${modo==="entrar"?"current-password":"new-password"}" required></label>` : ""}
     <button class="btn primary" type="submit" style="justify-content:center">${esc(titulos[modo])}</button>
@@ -136,7 +201,7 @@ function vLogin(modo = "entrar", aviso = ""){
     const email = $("#l-email")?.value.trim(), password = $("#l-pass")?.value;
     let r;
     if (modo==="entrar") r = await sb.auth.signInWithPassword({ email, password });
-    else if (modo==="crear") r = await sb.auth.signUp({ email, password, options:{ emailRedirectTo: APP_URL, data:{ nombre:$("#l-nombre").value.trim(), telefono:$("#l-tel").value.trim(), plan:$("#l-plan").value, nacimiento:$("#l-nac").value||null, objetivo:$("#l-obj").value.trim(), notas:$("#l-notas").value.trim(), medio:$("#l-medio").value } } });
+    else if (modo==="crear") r = await sb.auth.signUp({ email, password, options:{ emailRedirectTo: APP_URL, data:{ nombre:$("#l-nombre").value.trim(), telefono:$("#l-tel").value.trim(), plan:$("#l-plan").value, nacimiento:$("#l-nac").value||null, objetivo:$("#l-obj").value.trim(), salud:leerSalud($("#flog")), medio:$("#l-medio").value } } });
     else if (modo==="olvido") r = await sb.auth.resetPasswordForEmail(email, { redirectTo: APP_URL });
     else r = await sb.auth.updateUser({ password });
     btn.disabled = false;
@@ -178,6 +243,12 @@ function renderAlumno(){
   const f = S.ficha;
   if (window.Crono && (!f || f.pendiente)) Crono.mostrar(false);
   if (!f) { $("#view").innerHTML = `<div class="card" style="margin-top:16px"><h3>Tu cuenta está lista</h3><p>Todavía no está asociada a tu ficha del gimnasio. Pedile al profe que cargue este email en tu ficha:</p><p><b>${esc(S.email)}</b></p><button class="btn" id="reint">Ya me agregó, volver a cargar</button></div>`; $("#reint").onclick = cargarAlumno; return; }
+  if (!f.salud) {
+    if (window.Crono) Crono.mostrar(false);
+    $("#view").innerHTML = `<form class="card stack" id="fsq" style="margin-top:16px"><h3 style="margin:0">Antes de seguir, ${esc((f.nombre||"").split(" ")[0])}: tu cuestionario de salud</h3><p class="small muted" style="margin:0">${SALUD_INTRO} Lo completás una sola vez.</p>${saludCampos()}<button class="btn primary" type="submit" style="justify-content:center">Enviar</button></form>`;
+    $("#fsq").onsubmit = e => { e.preventDefault(); guardarSaludAlumno(e.target, e.target.querySelector("button[type=submit]")); };
+    return;
+  }
   if (f.pendiente) {
     $("#view").innerHTML = `<div class="card stack" style="margin-top:16px"><h3 style="margin:0">¡Gracias por registrarte, ${esc((f.nombre||"").split(" ")[0])}!</h3><p style="margin:0">Tu registro está <b>pendiente de confirmación</b>. El profe lo confirma cuando registra tu primer pago, y ahí vas a ver tu rutina y tu cuota.</p>${f.plan?`<div class="small muted">Plan elegido: ${esc(f.plan)}${f.cuota?` · Cuota ${money(f.cuota)}`:""}</div>`:""}<button class="btn" id="reint">Volver a cargar</button></div>${comoPagar(f)}`;
     $("#reint").onclick = cargarAlumno; const ca = $("#copiar-alias"); if (ca) ca.onclick = () => copy(S.config.alias); return;
@@ -205,7 +276,11 @@ function renderAlumno(){
   ${f.id ? progresoView(f.id, false) : ""}
   <h2>Tus archivos</h2>
   <div class="list">${archivosLista(S.misArchivos||[], false)}</div>
-  ${(f.ultimos_pagos||[]).length ? `<h2>Tus pagos</h2><div class="list">${f.ultimos_pagos.map(p=>`<div class="row"><div class="main"><div class="name num">${money(p.monto)}</div><div class="muted small">${fdate(p.fecha)} · cubre hasta ${fdate(p.hasta)}</div></div></div>`).join("")}</div>` : ""}`;
+  ${(f.ultimos_pagos||[]).length ? `<h2>Tus pagos</h2><div class="list">${f.ultimos_pagos.map(p=>`<div class="row"><div class="main"><div class="name num">${money(p.monto)}</div><div class="muted small">${fdate(p.fecha)} · cubre hasta ${fdate(p.hasta)}</div></div></div>`).join("")}</div>` : ""}
+  <p class="small" style="text-align:center;margin:18px 0 0"><button class="linkbtn" id="sq-editar">🩺 Actualizar mi cuestionario de salud</button></p>`;
+  $("#sq-editar").onclick = () => openSheet("Tu cuestionario de salud", `<form id="fsq" class="stack"><p class="small muted" style="margin:0">Si cambió algo (una lesión nueva, una medicación), actualizalo acá. ${SALUD_INTRO}</p>${saludCampos(f.salud)}<button class="btn primary" type="submit" style="justify-content:center">Guardar</button></form>`, () => {
+    $("#fsq").onsubmit = e => { e.preventDefault(); guardarSaludAlumno(e.target, e.target.querySelector("button[type=submit]")); };
+  });
   pintarPush(); pintarFotos(); if (window.Crono) Crono.mostrar(true);
   const ca = $("#copiar-alias"); if (ca) ca.onclick = () => copy(S.config.alias);
 }
@@ -223,6 +298,19 @@ async function cargarExtras(){
   S.medic = m.data || []; S.cargas = c.data || []; S.biblio = b.data || []; S.fotos = ft.data || [];
   S.avisos = av.data || []; S.modelos = rm.data || [];
 }
+// Mails de cuota ya enviados (48 hs antes o cuota vencida) para el vencimiento actual de cada alumno.
+async function cargarAvisados(){
+  const { data } = await sb.rpc("avisos_deuda");
+  S.avisados = new Map();
+  (data||[]).forEach(x => { const prev = S.avisados.get(x.alumno_id); if (!prev || x.enviado_at > prev.enviado_at) S.avisados.set(x.alumno_id, x); });
+}
+const fechaAviso = ts => new Date(ts).toLocaleDateString("es-AR",{day:"numeric",month:"short",timeZone:"America/Argentina/Buenos_Aires"});
+function avisado(a){
+  const x = S.avisados && S.avisados.get(a.id);
+  if (!x || x.vence !== a.vence) return "";
+  return `<span class="pill avisado" title="${x.tipo==="vencida"?"Se le mandó el mail de cuota vencida":"Se le mandó el mail de que vence en 2 días"}">✉️ Avisado de la deuda · ${esc(fechaAviso(x.enviado_at))}</span>`;
+}
+
 async function cargarAdmin(){
   const desde = iso(new Date(Date.now()-120*86400000));
   const [a, p, s, f] = await Promise.all([
@@ -230,7 +318,7 @@ async function cargarAdmin(){
     sb.from("pagos").select("*").order("fecha",{ascending:false}).order("created_at",{ascending:false}).limit(1000),
     sb.from("asistencias").select("*").gte("fecha", desde),
     sb.from("archivos").select("*").order("created_at",{ascending:false}),
-    cargarConfig(), cargarExtras()
+    cargarConfig(), cargarExtras(), cargarAvisados()
   ]);
   const err = a.error || p.error || s.error || f.error;
   S.archivos = f.data || [];
@@ -261,7 +349,7 @@ function alumnoForm(a){
       <div class="grid2"><label class="f">Medio de pago<select id="fa-medio"><option>Efectivo</option><option>Transferencia</option></select></label>
       <label class="f">Si no pagó, la cuota vence el<input id="fa-vence" type="date" value="${TODAY}"></label></div>
       <span class="muted">Se registra el pago de hoy y la cuota vence en un mes. Si no pagó todavía, destildá la casilla.</span></div>` : ""}
-    <label class="f">Notas privadas (lesiones, apto médico). El alumno no las ve.<textarea id="fa-notas">${esc(a.notas)}</textarea></label>
+    <label class="f">Notas privadas. El alumno no las ve.<textarea id="fa-notas">${esc(a.notas)}</textarea></label>
     ${n ? "" : `<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="fa-activo" style="width:auto" ${a.activo!==false?"checked":""}> Alumno activo</label>`}
     <div class="actions"><button class="btn primary" type="submit">${n?"Agregar alumno":"Guardar cambios"}</button>${n?"":`<button class="btn danger" type="button" id="fa-del">Borrar alumno</button>`}</div>
   </form>`, () => {
@@ -370,13 +458,13 @@ function nuevosInicio(){
   return `<h2>Alumnos nuevos <span class="pill warn">${p.length}</span></h2>
   <p class="small muted" style="margin:-4px 0 8px">Se registraron desde la app. Confirmá su alta y su primer pago.</p>
   <div class="list">${p.map(a=>{ const wa = waLink(a.telefono, `Hola ${a.nombre.split(" ")[0]}! Te escribo de ${GYM}. Recibí tu registro en la app.`);
-    return `<div class="row" style="flex-wrap:wrap">${avatar(a)}<div class="main"><div class="name">${esc(a.nombre)}</div><div class="muted small">${esc(a.plan||"Sin plan")}${a.telefono?` · ${esc(a.telefono)}`:""}${a.created_at?` · se registró el ${fdate(a.created_at.slice(0,10))}`:""}</div></div>
+    return `<div class="row" style="flex-wrap:wrap">${avatar(a)}<div class="main"><div class="name">${esc(a.nombre)}</div><div class="muted small">${esc(a.plan||"Sin plan")}${a.telefono?` · ${esc(a.telefono)}`:""}${a.created_at?` · se registró el ${fdate(a.created_at.slice(0,10))}`:""}</div>${saludPill(a)}</div>
     <div class="actions" style="width:100%;justify-content:flex-end">${wa?`<a class="btn sm" href="${esc(wa)}" target="_blank" rel="noopener">WhatsApp</a>`:""}<button class="btn sm danger" data-act="nuevo-rechazar" data-id="${esc(a.id)}">Rechazar</button><button class="btn sm primary" data-act="nuevo-confirmar" data-id="${esc(a.id)}">Confirmar</button></div></div>`; }).join("")}</div>`;
 }
 function confirmarNuevo(a){
   openSheet("Confirmar alumno nuevo", `
   <form id="fn" class="stack">
-    <div class="card small"><b>${esc(a.nombre)}</b><br>${esc(a.email||"")}${a.telefono?` · ${esc(a.telefono)}`:""}${a.nacimiento?`<br>Nació el ${fdate(a.nacimiento)}`:""}${a.objetivo?`<br>Objetivo: ${esc(a.objetivo)}`:""}${a.notas?`<br>Salud: ${esc(a.notas)}`:""}${a.medio_pago?`<br>Va a pagar en <b>${esc(a.medio_pago.toLowerCase())}</b>`:""}</div>
+    ${saludCard(a, false)}<div class="card small"><b>${esc(a.nombre)}</b><br>${esc(a.email||"")}${a.telefono?` · ${esc(a.telefono)}`:""}${a.nacimiento?`<br>Nació el ${fdate(a.nacimiento)}`:""}${a.objetivo?`<br>Objetivo: ${esc(a.objetivo)}`:""}${a.notas?`<br>Notas: ${esc(a.notas)}`:""}${a.medio_pago?`<br>Va a pagar en <b>${esc(a.medio_pago.toLowerCase())}</b>`:""}</div>
     <div class="grid2">
       <label class="f">Plan<select id="fn-plan">${[...PLANES.map(x=>x[0]), ...(a.plan && !PLANES.some(x=>x[0]===a.plan) ? [a.plan] : [])].map(pl=>`<option ${pl===a.plan?"selected":""}>${esc(pl)}</option>`).join("")}</select></label>
       <label class="f">Cuota mensual ($)<input id="fn-cuota" inputmode="numeric" value="${esc(a.cuota||"")}" placeholder="25000"></label>
@@ -445,7 +533,7 @@ function vInicio(){
   <h2>Para cobrar</h2>
   <div class="list">${cobrar.length ? cobrar.map(([a,e])=>{
     const wa = waLink(a.telefono, recordatorio(a));
-    return `<div class="row">${avatar(a)}<div class="main"><div class="name">${esc(a.nombre)}</div><span class="pill ${e.k}">${esc(e.t)}</span> <span class="muted small num">${money(a.cuota)}</span></div>
+    return `<div class="row">${avatar(a)}<div class="main"><div class="name">${esc(a.nombre)}</div><span class="pill ${e.k}">${esc(e.t)}</span> <span class="muted small num">${money(a.cuota)}</span>${avisado(a)?`<div>${avisado(a)}</div>`:""}</div>
     <div class="actions">${wa?`<a class="btn sm" href="${esc(wa)}" target="_blank" rel="noopener">Avisar</a>`:`<button class="btn sm" data-act="copiar-rec" data-id="${esc(a.id)}">Aviso</button>`}<button class="btn sm primary" data-act="pago" data-id="${esc(a.id)}">Cobrar</button></div></div>`}).join("")
     : `<div class="empty">${al.length ? "Nadie debe la cuota. Todos tus alumnos están al día." : "Empezá cargando tus alumnos con <b>Nuevo alumno</b>."}</div>`}</div>
   ${cumplesInicio()}`;
@@ -459,7 +547,7 @@ function vAlumnos(){
   return `<h2>Alumnos</h2>
   <div class="toolbar"><input id="buscar" type="search" placeholder="Buscar por nombre, teléfono o email" value="${esc(S.q)}"><button class="btn primary" data-act="nuevo">Nuevo alumno</button></div>
   <div class="chips" style="margin-bottom:10px">${chip("todos","Activos")}${chip("ok","Al día")}${chip("warn","Por vencer")}${chip("bad","Vencidos")}${chip("off","Inactivos")}</div>
-  <div class="list" id="al-list">${list.length ? list.map(a=>{const e=estado(a); return `<div class="row link" data-go="alumno-${esc(a.id)}" tabindex="0">${avatar(a)}<div class="main"><div class="name">${esc(a.nombre)}</div><div class="muted small">${esc(a.plan||"")}${a.vence?` · pagado hasta ${fdate(a.vence)}`:""}</div></div><span class="pill ${e.k}">${esc(e.t)}</span></div>`}).join("")
+  <div class="list" id="al-list">${list.length ? list.map(a=>{const e=estado(a); return `<div class="row link" data-go="alumno-${esc(a.id)}" tabindex="0">${avatar(a)}<div class="main"><div class="name">${esc(a.nombre)}</div><div class="muted small">${esc(a.plan||"")}${a.vence?` · pagado hasta ${fdate(a.vence)}`:""}</div>${avisado(a)}${saludPill(a)}</div><span class="pill ${e.k}">${esc(e.t)}</span></div>`}).join("")
    : `<div class="empty">${S.alumnos.size ? "Ningún alumno coincide con el filtro." : "Todavía no cargaste alumnos. Tocá <b>Nuevo alumno</b> para empezar."}</div>`}</div>`;
 }
 
@@ -498,7 +586,7 @@ function vAlumno(id){
   const waInv = a.email ? waLink(a.telefono, invitacion(a)) : null;
   const pend = a.pendiente ? `<div class="notice"><span><b>Registro pendiente.</b> Se anotó desde la app y falta confirmar su alta.</span><button class="btn sm primary" data-act="nuevo-confirmar" data-id="${esc(id)}">Confirmar</button></div>` : "";
   return `<p style="margin:10px 0 0"><a href="#alumnos" class="muted small">← Alumnos</a></p>${pend}
-  <div style="display:flex;gap:12px;align-items:center;margin-top:8px">${avatar(a,true)}<div style="min-width:0"><h2 style="margin:0">${esc(a.nombre)}</h2><span class="pill ${e.k}">${esc(e.t)}</span> <button class="linkbtn small" data-pact="perfil-foto" data-id="${esc(id)}">Cambiar foto</button></div></div>
+  <div style="display:flex;gap:12px;align-items:center;margin-top:8px">${avatar(a,true)}<div style="min-width:0"><h2 style="margin:0">${esc(a.nombre)}</h2><span class="pill ${e.k}">${esc(e.t)}</span> ${avisado(a)} <button class="linkbtn small" data-pact="perfil-foto" data-id="${esc(id)}">Cambiar foto</button></div></div>
   <div class="card" style="margin-top:12px"><div class="grid2 small">
     <div><span class="muted">Plan</span><br>${esc(a.plan||"—")}</div><div><span class="muted">Cuota</span><br><span class="num">${money(a.cuota)}</span></div>
     <div><span class="muted">Pagado hasta</span><br>${a.vence?fdate(a.vence):"Sin pagos"} <button class="linkbtn" data-act="vence" data-id="${esc(id)}">Corregir</button></div><div><span class="muted">Asistencias (30 días)</span><br><span class="num">${vino}</span></div>
@@ -506,6 +594,7 @@ function vAlumno(id){
     <div><span class="muted">Cumpleaños</span><br>${a.nacimiento?`${fdate(a.nacimiento)} · ${edad(a.nacimiento)} años${esCumple(a.nacimiento)?" 🎂 ¡hoy!":""}`:"—"}</div>
   </div>${a.notas?`<p class="small" style="margin:10px 0 0"><span class="muted">Notas privadas:</span> ${esc(a.notas)}</p>`:""}
   <div class="actions" style="margin-top:12px"><button class="btn primary" data-act="pago" data-id="${esc(id)}">Registrar pago</button>${wa?`<a class="btn" href="${esc(wa)}" target="_blank" rel="noopener">Recordar cuota</a>`:""}<button class="btn" data-act="editar" data-id="${esc(id)}">Editar datos</button></div></div>
+  ${saludCard(a, true)}
   <div class="card small" style="margin-top:10px">${a.email
     ? `<b>Acceso a la app:</b> ${esc(a.email)}. Con ese email el alumno crea su cuenta y ve su rutina y sus días de cuota.<div class="actions" style="margin-top:8px">${waInv?`<a class="btn sm" href="${esc(waInv)}" target="_blank" rel="noopener">Invitar por WhatsApp</a>`:""}<button class="btn sm" data-act="copiar-inv" data-id="${esc(id)}">Copiar invitación</button></div>`
     : `<b>Sin acceso a la app.</b> Cargale un email en <button class="linkbtn" data-act="editar" data-id="${esc(id)}">Editar datos</button> para que pueda ver su rutina desde el celular.`}</div>
@@ -835,7 +924,7 @@ function vReportes(){
   <div class="card stack" style="margin-top:10px"><b>Cobrado por mes</b>${barChart(seis)}
     ${Object.keys(porMedio).length?`<div class="small muted">${Object.entries(porMedio).map(([k,v])=>`${esc(k)}: <span class="num">${money(v)}</span>`).join(" · ")}</div>`:""}</div>
   <h2>Deudores hoy <span class="muted small" style="font-family:var(--font-body);text-transform:none;letter-spacing:0">${deud.length} · al menos ${money(deud.reduce((s,[a])=>s+(a.cuota||0),0))}</span></h2>
-  <div class="list">${deud.length?deud.map(([a,e])=>{ const wa=waLink(a.telefono, recordatorio(a)); return `<div class="row"><div class="main"><div class="name">${esc(a.nombre)}</div><div class="muted small">${esc(e.t)} · ${money(a.cuota)}</div></div><div class="actions">${wa?`<a class="btn sm" href="${esc(wa)}" target="_blank" rel="noopener">Avisar</a>`:""}<button class="btn sm primary" data-act="pago" data-id="${esc(a.id)}">Cobrar</button></div></div>`; }).join(""):`<div class="empty">No hay deudores. Todos están al día.</div>`}</div>
+  <div class="list">${deud.length?deud.map(([a,e])=>{ const wa=waLink(a.telefono, recordatorio(a)); return `<div class="row"><div class="main"><div class="name">${esc(a.nombre)}</div><div class="muted small">${esc(e.t)} · ${money(a.cuota)}</div>${avisado(a)}</div><div class="actions">${wa?`<a class="btn sm" href="${esc(wa)}" target="_blank" rel="noopener">Avisar</a>`:""}<button class="btn sm primary" data-act="pago" data-id="${esc(a.id)}">Cobrar</button></div></div>`; }).join(""):`<div class="empty">No hay deudores. Todos están al día.</div>`}</div>
   <h2>Dejaron de venir <span class="muted small" style="font-family:var(--font-body);text-transform:none;letter-spacing:0">más de 14 días sin asistir</span></h2>
   <div class="list">${ausentes.length?ausentes.map(([a,u])=>{ const wa=waLink(a.telefono, `Hola ${a.nombre.split(" ")[0]}! Te extrañamos en ${GYM}. ¿Cómo andás? ¿Te esperamos esta semana?`); return `<div class="row link" data-go="alumno-${esc(a.id)}" tabindex="0"><div class="main"><div class="name">${esc(a.nombre)}</div><div class="muted small">${u?`Última vez: ${fdate(u)} (hace ${daysBetween(u,TODAY)} días)`:"Nunca registró asistencia"}</div></div>${wa?`<a class="btn sm" href="${esc(wa)}" target="_blank" rel="noopener">Escribirle</a>`:""}</div>`; }).join(""):`<div class="empty">Todos tus alumnos activos vinieron en las últimas dos semanas.</div>`}</div>
   <h2>Altas del mes <span class="muted small" style="font-family:var(--font-body);text-transform:none;letter-spacing:0">${altas.length}</span></h2>
@@ -1014,7 +1103,7 @@ function vAvisos(){
   <form id="fav" class="card stack">
     <label class="f">Mensaje<textarea id="av-msg" required maxlength="400" placeholder="Ej: El lunes 8 es feriado y el gym está cerrado. ¡Nos vemos el martes!"></textarea></label>
     <label class="f">Que se vea en la app hasta<input id="av-hasta" type="date" value="${en7}" min="${TODAY}"></label>
-    <span class="small muted">Lo ven arriba de todo al abrir la app tus ${plural(n,"alumno activo","alumnos activos")}, y les llega como notificación a los que tienen los avisos activados.</span>
+    <span class="small muted">Lo ven arriba de todo al abrir la app tus ${plural(n,"alumno activo","alumnos activos")}, les llega por mail, y como notificación a los que tienen los avisos activados.</span>
     <button class="btn primary" type="submit" id="av-ok" style="justify-content:center">📢 Enviar a todos</button>
   </form>
   <h2>Avisos enviados</h2>
@@ -1031,8 +1120,9 @@ document.addEventListener("submit", async e => {
   const { data, error } = await sb.from("avisos_generales").insert({ mensaje, hasta }).select().single();
   if (error) { b.disabled = false; b.textContent = "📢 Enviar a todos"; return toast("No se pudo enviar: " + errMsg(error)); }
   const r = await sb.functions.invoke("avisos-generales", { body:{ aviso_id:data.id } }).catch(e => ({ error:e }));
-  const n = r && !r.error && r.data ? r.data.enviados : null;
-  toast(n == null ? "Aviso publicado en la app" : n ? `Aviso enviado: llegó a ${plural(n,"celular","celulares")}` : "Aviso publicado. Ningún alumno tiene los avisos activados todavía.");
+  const d = r && !r.error && r.data ? r.data : null;
+  const partes = d ? [d.mails ? plural(d.mails,"mail","mails") : "", d.enviados ? plural(d.enviados,"celular","celulares") : ""].filter(Boolean) : [];
+  toast(partes.length ? `Aviso enviado: llegó a ${partes.join(" y ")}` : "Aviso publicado en la app");
   await recargar();
 });
 function borrarAviso(v){
@@ -1121,6 +1211,7 @@ document.addEventListener("click", async e => {
   if (t.dataset.f && !t.dataset.go){ S.filter=t.dataset.f; render(); return; }
   if (t.dataset.go){ if (t.dataset.f) S.filter=t.dataset.f; location.hash = t.dataset.go; return; }
   const act = t.dataset.act, id = t.dataset.id;
+  if (act==="salud-editar") return saludFormAdmin(S.alumnos.get(id));
   if (await accionesExtra(act, t)) return;
   if (act==="nuevo") alumnoForm();
   else if (act==="nuevo-confirmar") confirmarNuevo(S.alumnos.get(id));
@@ -1233,6 +1324,7 @@ document.addEventListener("visibilitychange", async () => {
   const hoy = iso(new Date()), cambioDia = hoy !== TODAY;
   if (!cambioDia && Date.now() - ultimaCarga < 5*60000) return;
   if ($("#sheet-root").innerHTML || S.editRutina) return; // no interrumpir si está cargando algo
+  if ($("#view #fsq") || ($("#av-msg") && $("#av-msg").value.trim())) return; // ni si está completando el cuestionario de salud o escribiendo un aviso
   if (cambioDia) { TODAY = hoy; S.asistFecha = null; $("#today").textContent = fdateLong(TODAY); }
   ultimaCarga = Date.now();
   await recargar();
