@@ -1324,6 +1324,7 @@ document.addEventListener("visibilitychange", async () => {
   const hoy = iso(new Date()), cambioDia = hoy !== TODAY;
   if (!cambioDia && Date.now() - ultimaCarga < 5*60000) return;
   if ($("#sheet-root").innerHTML || S.editRutina) return; // no interrumpir si está cargando algo
+  if ($("#view #fsq") || ($("#av-msg") && $("#av-msg").value.trim())) return; // ni si está completando el cuestionario de salud o escribiendo un aviso
   if (cambioDia) { TODAY = hoy; S.asistFecha = null; $("#today").textContent = fdateLong(TODAY); }
   ultimaCarga = Date.now();
   await recargar();
