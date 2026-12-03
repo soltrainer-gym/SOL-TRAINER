@@ -1014,7 +1014,7 @@ function vAvisos(){
   <form id="fav" class="card stack">
     <label class="f">Mensaje<textarea id="av-msg" required maxlength="400" placeholder="Ej: El lunes 8 es feriado y el gym está cerrado. ¡Nos vemos el martes!"></textarea></label>
     <label class="f">Que se vea en la app hasta<input id="av-hasta" type="date" value="${en7}" min="${TODAY}"></label>
-    <span class="small muted">Lo ven arriba de todo al abrir la app tus ${plural(n,"alumno activo","alumnos activos")}, y les llega como notificación a los que tienen los avisos activados.</span>
+    <span class="small muted">Lo ven arriba de todo al abrir la app tus ${plural(n,"alumno activo","alumnos activos")}, les llega por mail, y como notificación a los que tienen los avisos activados.</span>
     <button class="btn primary" type="submit" id="av-ok" style="justify-content:center">📢 Enviar a todos</button>
   </form>
   <h2>Avisos enviados</h2>
@@ -1031,8 +1031,9 @@ document.addEventListener("submit", async e => {
   const { data, error } = await sb.from("avisos_generales").insert({ mensaje, hasta }).select().single();
   if (error) { b.disabled = false; b.textContent = "📢 Enviar a todos"; return toast("No se pudo enviar: " + errMsg(error)); }
   const r = await sb.functions.invoke("avisos-generales", { body:{ aviso_id:data.id } }).catch(e => ({ error:e }));
-  const n = r && !r.error && r.data ? r.data.enviados : null;
-  toast(n == null ? "Aviso publicado en la app" : n ? `Aviso enviado: llegó a ${plural(n,"celular","celulares")}` : "Aviso publicado. Ningún alumno tiene los avisos activados todavía.");
+  const d = r && !r.error && r.data ? r.data : null;
+  const partes = d ? [d.mails ? plural(d.mails,"mail","mails") : "", d.enviados ? plural(d.enviados,"celular","celulares") : ""].filter(Boolean) : [];
+  toast(partes.length ? `Aviso enviado: llegó a ${partes.join(" y ")}` : "Aviso publicado en la app");
   await recargar();
 });
 function borrarAviso(v){
