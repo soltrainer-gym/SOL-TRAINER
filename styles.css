@@ -220,3 +220,19 @@ body:has(.cr-fab) .wrap{padding-bottom:96px}
 .salud-card.alerta{border:1px solid var(--bad);background:var(--bad-soft)}
 .salud-card ul{margin:6px 0;padding-left:18px}
 .salud-pill{white-space:normal;margin-top:4px}
+/* Cuota vencida: cartel rojo fijo + "Ya pagué" (alumno) y marcas de visto (profe) */
+.venc{margin-top:12px;border-radius:14px;padding:16px;background:linear-gradient(150deg,#7f1d1d,#3d1717 70%);border:2px solid var(--bad);box-shadow:0 0 22px rgba(248,113,113,.45);color:#fff}
+.venc-t{display:flex;gap:10px;align-items:center}
+.venc-ic{font-size:28px;line-height:1}
+.venc h3{font-size:23px;color:#fff;margin:0}
+.venc p{margin:8px 0 12px;color:#fecaca;font-size:15px}
+.venc p b{color:#fff}
+.venc-b{display:flex;flex-direction:column;gap:8px}
+.btn.venc-pague{background:#fff;color:#b91c1c;border-color:#fff;font-family:var(--font-display);font-size:18px;text-transform:uppercase;letter-spacing:.04em;justify-content:center;padding:11px;white-space:normal}
+.btn.venc-wa{background:#16a34a;border-color:#16a34a;color:#fff;justify-content:center;padding:10px;white-space:normal}
+.venc-nota{color:#fecaca;opacity:.8;margin-top:10px;text-align:center;font-size:12px}
+.okbox{background:var(--ok-soft);border:1px solid rgba(74,222,128,.4);border-radius:12px;padding:14px;color:#bbf7d0;font-size:14px}
+.okbox b{color:var(--ok)} .okbox .warn-t{color:var(--warn)} .okbox .linkbtn{color:#bbf7d0}
+.pill.visto{font-weight:500;margin-top:4px;white-space:normal;background:var(--surface-2);border:1px solid var(--line)}
+.pill.visto.si{color:#93c5fd;border-color:rgba(147,197,253,.4)}
+.pill.visto.no{color:var(--bad);border-color:rgba(248,113,113,.35)}
