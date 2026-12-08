@@ -261,8 +261,8 @@ function comoPagar(f){
 
 /* =================== VISTA DEL ALUMNO =================== */
 async function cargarAlumno(){
-  const [{ data, error }, arch] = await Promise.all([sb.rpc("mi_ficha"), sb.from("archivos").select("*").order("created_at",{ascending:false}), cargarConfig(), cargarExtras()]);
-  S.misArchivos = arch.data || [];
+  const [{ data, error }, arch, ap] = await Promise.all([sb.rpc("mi_ficha"), sb.from("archivos").select("*").order("created_at",{ascending:false}), sb.from("avisos_pago").select("*").order("created_at",{ascending:false}).limit(1), cargarConfig(), cargarExtras()]);
+  S.misArchivos = arch.data || []; S.miAvisoPago = (ap.data || [])[0] || null;
   if (error) { $("#view").innerHTML = `<div class="notice err">No pudimos cargar tus datos: ${esc(errMsg(error))}</div>`; return; }
   S.ficha = data; renderAlumno();
 }
@@ -285,7 +285,7 @@ function renderAlumno(){
   const big = e.d==null ? "—" : e.d<0 ? `${-e.d}` : `${e.d}`;
   const label = e.d==null ? "Todavía no hay pagos registrados" : e.d<0 ? `días de atraso · venció el ${fdate(f.vence)}` : e.d===0 ? "Tu cuota vence hoy" : `días hasta tu próximo pago (${fdate(f.vence)})`;
   const dias = (f.rutina && f.rutina.dias) || [];
-  const alerta = e.k==="bad" && e.d!=null ? `<div class="notice err"><span><b>Tu cuota está vencida.</b> Acercate al gimnasio para regularizarla.</span></div>`
+  const alerta = e.k==="bad" && e.d!=null ? cartelVencida(f, e)
     : e.k==="warn" ? `<div class="notice"><span><b>${e.d===0 ? "Tu cuota vence hoy." : `Tu cuota vence en ${e.d} ${e.d===1?"día":"días"}.`}</b> Podés abonar en el gym o por transferencia.</span></div>` : "";
   const cumple = esCumple(f.nacimiento) ? `<div class="notice" style="font-size:16px"><span>🎉 <b>¡Feliz cumpleaños, ${esc((f.nombre||"").split(" ")[0])}!</b> Todo el equipo de ${esc(GYM)} te desea un gran día.</span></div>` : "";
   const avisos = avisosVigentes().map(v=>`<div class="notice aviso-gral"><span><b>📢 Aviso de ${esc(GYM)}</b><span class="msg">${esc(v.mensaje)}</span></span><span class="small muted">${fdate(v.created_at.slice(0,10))}</span></div>`).join("");
@@ -311,6 +311,61 @@ function renderAlumno(){
   });
   pintarPush(); pintarFotos(); if (window.Crono) Crono.mostrar(true);
   const ca = $("#copiar-alias"); if (ca) ca.onclick = () => copy(S.config.alias);
+  const yp = $("#ya-pague"); if (yp) yp.onclick = () => yaPague(f);
+  // Le avisamos a la profe que el alumno vio el cartel rojo (una vez por vencimiento).
+  if ($(".venc") && S.cartelMarcado !== f.vence) { S.cartelMarcado = f.vence; sb.rpc("marcar_cartel_visto").then(()=>{}, ()=>{}); }
+}
+
+/* ----- Cuota vencida: cartel rojo fijo + "Ya pagué" ----- */
+// Aviso de pago del alumno para el vencimiento actual (si pagó y la profe lo registra, cambia "vence" y deja de contar).
+const avisoPagoActual = f => { const x = S.miAvisoPago; return x && x.vence === f.vence ? x : null; };
+function cartelVencida(f, e){
+  const x = avisoPagoActual(f), nom = esc((f.nombre||"").split(" ")[0]);
+  if (x && x.estado === "pendiente") return `<div class="okbox" style="margin-top:12px"><b>👍 ¡Gracias, ${nom}! Le avisamos a la profe que pagaste.</b><br>Tu pago queda <b class="warn-t">pendiente de confirmar</b>. Cuando lo registre, este cartel desaparece solo.
+    <div style="margin-top:8px"><button class="linkbtn small" id="ya-pague">Corregir o adjuntar el comprobante</button></div></div>`;
+  const c = S.config || {};
+  const wa = c.whatsapp ? waLink(c.whatsapp, `Hola! Soy ${f.nombre}. Te transferí la cuota, te adjunto el comprobante. Cuota de ${GYM}.`) : null;
+  const dias = -e.d;
+  return `<div class="venc" role="alert">
+    <div class="venc-t"><span class="venc-ic" aria-hidden="true">⚠️</span><h3>${dias===0?"Tu cuota vence hoy":`Tu cuota venció ${dias===1?"ayer":`hace ${dias} días`}`}</h3></div>
+    ${x && x.estado === "rechazado" ? `<p><b>La profe todavía no encontró tu pago.</b> Si ya pagaste, mandale el comprobante por WhatsApp.</p>` : `<p>${nom}, para seguir recibiendo tu entrenamiento personalizado renová tu cuota. Si ya pagaste, avisanos con un toque.</p>`}
+    <div class="venc-b">
+      <button class="btn venc-pague" id="ya-pague">✅ Ya pagué · Avisar pago</button>
+      ${wa?`<a class="btn venc-wa" href="${esc(wa)}" target="_blank" rel="noopener">💬 Mandar comprobante por WhatsApp</a>`:""}
+    </div>
+    <div class="venc-nota">🔒 Este cartel queda hasta que se registre tu pago.</div>
+  </div>`;
+}
+function yaPague(f){
+  const x = avisoPagoActual(f);
+  openSheet("Avisar que ya pagué", `<form id="fyp" class="stack">
+    <div class="small muted">¿Cómo pagaste?</div>
+    <div class="chips" id="yp-medio">${["Transferencia","Efectivo"].map((m,i)=>`<button type="button" class="chip" data-m="${m}" aria-pressed="${x ? x.medio===m : i===0}">${m==="Efectivo"?"Efectivo en el gym":m}</button>`).join("")}</div>
+    <label class="f">Foto del comprobante (opcional)<input id="yp-file" type="file" accept="image/*,.pdf"></label>
+    <p class="small muted" style="margin:0">La profe recibe el aviso y confirma tu pago. Mientras tanto, el cartel rojo se va.</p>
+    <button class="btn primary" type="submit" style="justify-content:center">Avisar a la profe</button>
+  </form>`, () => {
+    $("#yp-medio").onclick = ev => { const b = ev.target.closest("[data-m]"); if (!b) return; document.querySelectorAll("#yp-medio .chip").forEach(c=>c.setAttribute("aria-pressed", c===b)); };
+    $("#fyp").onsubmit = async ev => {
+      ev.preventDefault();
+      const btn = ev.target.querySelector("button[type=submit]"); btn.disabled = true; btn.textContent = "Enviando…";
+      const medio = (document.querySelector('#yp-medio [aria-pressed="true"]')||{}).dataset?.m || "Transferencia";
+      try {
+        let path = null; const file = $("#yp-file").files[0];
+        if (file) {
+          const pdf = /\.pdf$/i.test(file.name) || file.type === "application/pdf";
+          if (file.size > 15*1048576) throw new Error("el archivo es muy grande (máximo 15 MB)");
+          const blob = pdf ? file : await achicarFoto(file, 1600);
+          path = `${f.id}/comprobantes/${Date.now()}.${pdf ? "pdf" : "jpg"}`;
+          const up = await sb.storage.from("archivos").upload(path, blob, { contentType: pdf ? "application/pdf" : "image/jpeg" });
+          if (up.error) throw up.error;
+        }
+        const r = await sb.rpc("avisar_pago", { p_medio: medio, p_comprobante: path });
+        if (r.error) throw r.error;
+        closeSheet(); toast("¡Listo! Le avisamos a la profe"); await cargarAlumno();
+      } catch(e2) { toast("No se pudo enviar: " + errMsg(e2)); btn.disabled = false; btn.textContent = "Avisar a la profe"; }
+    };
+  });
 }
 
 /* =================== ADMIN: datos =================== */
@@ -332,11 +387,54 @@ async function cargarAvisados(){
   S.avisados = new Map();
   (data||[]).forEach(x => { const prev = S.avisados.get(x.alumno_id); if (!prev || x.enviado_at > prev.enviado_at) S.avisados.set(x.alumno_id, x); });
 }
+// "Ya pagué" pendientes de confirmar y carteles rojos que vio cada alumno.
+async function cargarAvisosPago(){
+  const [ap, cv] = await Promise.all([
+    sb.from("avisos_pago").select("*").eq("estado","pendiente").order("created_at"),
+    sb.from("carteles_vistos").select("*")
+  ]);
+  S.avisosPago = ap.data || [];
+  S.carteles = new Map((cv.data||[]).map(x=>[x.alumno_id+":"+x.vence, x.visto_at]));
+}
+const avisoPagoDe = id => (S.avisosPago||[]).find(x=>x.alumno_id===id);
 const fechaAviso = ts => new Date(ts).toLocaleDateString("es-AR",{day:"numeric",month:"short",timeZone:"America/Argentina/Buenos_Aires"});
 function avisado(a){
   const x = S.avisados && S.avisados.get(a.id);
   if (!x || x.vence !== a.vence) return "";
-  return `<span class="pill avisado" title="${x.tipo==="vencida"?"Se le mandó el mail de cuota vencida":"Se le mandó el mail de que vence en 2 días"}">✉️ Avisado de la deuda · ${esc(fechaAviso(x.enviado_at))}</span>`;
+  return `<span class="pill avisado" title="${x.tipo==="vencida"?"Se le mandó el mail de cuota vencida":"Se le mandó el mail de que vence en 2 días"}">✉️ Avisado de la deuda · ${esc(fechaAviso(x.enviado_at))}</span>`
+    + (x.abierto_at ? ` <span class="pill visto si" title="Abrió el mail (dato aproximado: algunos correos no lo informan)">👁 Abrió el mail · ${esc(fechaAviso(x.abierto_at))}</span>` : ` <span class="pill visto no" title="Todavía no abrió el mail (dato aproximado: algunos correos no lo informan)">👁 No abrió el mail</span>`);
+}
+// Marcas de "vio el cartel rojo en la app" y "avisó que pagó", para la cuota vencida actual.
+function vistos(a){
+  const out = [];
+  const ap = avisoPagoDe(a.id);
+  if (ap) out.push(`<span class="pill warn">💰 Avisó que pagó · ${esc(fechaAviso(ap.created_at))}</span>`);
+  const e = estado(a);
+  if (e.k==="bad" && e.d!=null) { const v = S.carteles && S.carteles.get(a.id+":"+a.vence);
+    out.push(v ? `<span class="pill visto si">📱 Vio el cartel · ${esc(fechaAviso(v))}</span>` : `<span class="pill visto no">📱 No vio el cartel</span>`); }
+  return out.join(" ");
+}
+function pagosAvisadosInicio(){
+  const l = (S.avisosPago||[]).filter(x=>S.alumnos.has(x.alumno_id)); if (!l.length) return "";
+  const hora = ts => new Date(ts).toLocaleString("es-AR",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit",timeZone:"America/Argentina/Buenos_Aires"});
+  return `<h2>💰 Avisaron que pagaron <span class="pill warn">${l.length}</span></h2>
+  <p class="small muted" style="margin:-4px 0 8px">Revisá que te haya llegado y tocá Confirmar para registrar el pago. Si no lo encontrás, tocá No llegó y al alumno le vuelve a aparecer el cartel.</p>
+  <div class="list">${l.map(x=>{ const a = S.alumnos.get(x.alumno_id);
+    return `<div class="row" style="flex-wrap:wrap">${avatar(a)}<div class="main"><div class="name">${esc(a.nombre)}</div><div class="muted small">${esc(x.medio)} · ${esc(hora(x.created_at))}${x.comprobante?` · <button class="linkbtn" data-act="ap-ver" data-id="${esc(x.id)}">📎 Ver comprobante</button>`:""}</div></div>
+    <div class="actions" style="width:100%;justify-content:flex-end"><button class="btn sm danger" data-act="ap-rechazar" data-id="${esc(x.id)}">No llegó</button><button class="btn sm primary" data-act="ap-confirmar" data-id="${esc(x.id)}">Confirmar</button></div></div>`; }).join("")}</div>`;
+}
+async function verComprobante(x){
+  const { data, error } = await sb.storage.from("archivos").createSignedUrl(x.comprobante, 600);
+  if (error || !data) return toast("No se pudo abrir el comprobante");
+  const a = S.alumnos.get(x.alumno_id) || {};
+  const pdf = /\.pdf$/i.test(x.comprobante);
+  openSheet(`Comprobante de ${a.nombre||"alumno"}`, pdf ? `<a class="btn primary" href="${esc(data.signedUrl)}" target="_blank" rel="noopener" style="justify-content:center">Abrir PDF</a>` : `<img src="${esc(data.signedUrl)}" alt="Comprobante" style="width:100%;border-radius:10px"><a class="btn" href="${esc(data.signedUrl)}" target="_blank" rel="noopener" style="justify-content:center;margin-top:10px">Abrir en grande</a>`);
+}
+function rechazarAvisoPago(x){
+  const a = S.alumnos.get(x.alumno_id) || {};
+  openSheet("No llegó el pago", `<p>¿Marcar que no encontraste el pago de <b>${esc(a.nombre||"")}</b>? Le vuelve a aparecer el cartel rojo, con un mensaje para que te mande el comprobante.</p><div class="actions"><button class="btn danger" id="ap-no">Sí, no llegó</button></div>`, () => {
+    $("#ap-no").onclick = async () => { if (await run(() => sb.from("avisos_pago").update({ estado:"rechazado", resuelto_at:new Date().toISOString() }).eq("id", x.id), "Listo, le avisamos en la app")) closeSheet(); };
+  });
 }
 
 async function cargarAdmin(){
@@ -346,7 +444,7 @@ async function cargarAdmin(){
     sb.from("pagos").select("*").order("fecha",{ascending:false}).order("created_at",{ascending:false}).limit(1000),
     sb.from("asistencias").select("*").gte("fecha", desde),
     sb.from("archivos").select("*").order("created_at",{ascending:false}),
-    cargarConfig(), cargarExtras(), cargarAvisados()
+    cargarConfig(), cargarExtras(), cargarAvisados(), cargarAvisosPago()
   ]);
   const err = a.error || p.error || s.error || f.error;
   S.archivos = f.data || [];
@@ -423,7 +521,7 @@ function alumnoForm(a){
   });
 }
 
-function pagoForm(alumnoId){
+function pagoForm(alumnoId, medio){
   const lista = activos();
   if (!lista.length) { toast("Primero agregá un alumno"); return; }
   const sel = alumnoId || lista[0].id;
@@ -434,7 +532,7 @@ function pagoForm(alumnoId){
       <label class="f">Meses que paga<select id="fp-meses"><option value="1">1 mes</option><option value="2">2 meses</option><option value="3">3 meses</option><option value="6">6 meses</option></select></label>
       <label class="f">Monto ($)<input id="fp-monto" inputmode="numeric"></label>
       <label class="f">Fecha de pago<input id="fp-fecha" type="date" value="${TODAY}"></label>
-      <label class="f">Medio<select id="fp-medio"><option>Efectivo</option><option>Transferencia</option><option>Mercado Pago</option><option>Tarjeta</option></select></label>
+      <label class="f">Medio<select id="fp-medio">${["Efectivo","Transferencia","Mercado Pago","Tarjeta"].map(m=>`<option ${m===medio?"selected":""}>${m}</option>`).join("")}</select></label>
     </div>
     <div class="card small" id="fp-info"></div>
     <div class="actions"><button class="btn primary" type="submit">Registrar pago</button></div>
@@ -552,7 +650,7 @@ function vInicio(){
   const cobrar = est.filter(([,e])=>e.k!=="ok").sort((x,y)=>(x[1].d??-999)-(y[1].d??-999));
   const pronto = est.filter(([,e])=>e.k==="warn").length, venc = est.filter(([,e])=>e.k==="bad").length;
   const alerta = (pronto||venc) ? `<div class="notice ${venc?"err":""}" style="cursor:pointer" data-go="alumnos" data-f="${venc?"bad":"warn"}"><span><b>Atención:</b> ${[pronto?`${pronto} ${pronto===1?"cuota vence":"cuotas vencen"} en los próximos 5 días`:"", venc?`${venc} ${venc===1?"está vencida":"están vencidas"}`:""].filter(Boolean).join(" y ")}.</span><span class="small">Ver →</span></div>` : "";
-  return `${fraseHoy()}${tipHoy()}${nuevosInicio()}${alerta}<div id="push-box" style="margin-top:10px"></div>
+  return `${fraseHoy()}${tipHoy()}${pagosAvisadosInicio()}${nuevosInicio()}${alerta}<div id="push-box" style="margin-top:10px"></div>
   <h2>Resumen</h2>
   <div class="kpis">
     <button class="kpi" data-go="alumnos" data-f="todos"><small>Alumnos activos</small><b>${al.length}</b></button>
@@ -569,7 +667,7 @@ function vInicio(){
   <h2>Para cobrar</h2>
   <div class="list">${cobrar.length ? cobrar.map(([a,e])=>{
     const wa = waLink(a.telefono, recordatorio(a));
-    return `<div class="row">${avatar(a)}<div class="main"><div class="name">${esc(a.nombre)}</div><span class="pill ${e.k}">${esc(e.t)}</span> <span class="muted small num">${money(a.cuota)}</span>${avisado(a)?`<div>${avisado(a)}</div>`:""}</div>
+    return `<div class="row">${avatar(a)}<div class="main"><div class="name">${esc(a.nombre)}</div><span class="pill ${e.k}">${esc(e.t)}</span> <span class="muted small num">${money(a.cuota)}</span>${avisado(a)||vistos(a)?`<div>${avisado(a)} ${vistos(a)}</div>`:""}</div>
     <div class="actions">${wa?`<a class="btn sm" href="${esc(wa)}" target="_blank" rel="noopener">Avisar</a>`:`<button class="btn sm" data-act="copiar-rec" data-id="${esc(a.id)}">Aviso</button>`}<button class="btn sm primary" data-act="pago" data-id="${esc(a.id)}">Cobrar</button></div></div>`}).join("")
     : `<div class="empty">${al.length ? "Nadie debe la cuota. Todos tus alumnos están al día." : "Empezá cargando tus alumnos con <b>Nuevo alumno</b>."}</div>`}</div>
   ${cumplesInicio()}`;
@@ -583,7 +681,7 @@ function vAlumnos(){
   return `<h2>Alumnos</h2>
   <div class="toolbar"><input id="buscar" type="search" placeholder="Buscar por nombre, teléfono o email" value="${esc(S.q)}"><button class="btn primary" data-act="nuevo">Nuevo alumno</button></div>
   <div class="chips" style="margin-bottom:10px">${chip("todos","Activos")}${chip("ok","Al día")}${chip("warn","Por vencer")}${chip("bad","Vencidos")}${chip("off","Inactivos")}</div>
-  <div class="list" id="al-list">${list.length ? list.map(a=>{const e=estado(a); return `<div class="row link" data-go="alumno-${esc(a.id)}" tabindex="0">${avatar(a)}<div class="main"><div class="name">${esc(a.nombre)}</div><div class="muted small">${esc(a.plan||"")}${a.vence?` · pagado hasta ${fdate(a.vence)}`:""}</div>${avisado(a)}${saludPill(a)}</div><span class="pill ${e.k}">${esc(e.t)}</span></div>`}).join("")
+  <div class="list" id="al-list">${list.length ? list.map(a=>{const e=estado(a); return `<div class="row link" data-go="alumno-${esc(a.id)}" tabindex="0">${avatar(a)}<div class="main"><div class="name">${esc(a.nombre)}</div><div class="muted small">${esc(a.plan||"")}${a.vence?` · pagado hasta ${fdate(a.vence)}`:""}</div>${avisado(a)} ${vistos(a)}${saludPill(a)}</div><span class="pill ${e.k}">${esc(e.t)}</span></div>`}).join("")
    : `<div class="empty">${S.alumnos.size ? "Ningún alumno coincide con el filtro." : "Todavía no cargaste alumnos. Tocá <b>Nuevo alumno</b> para empezar."}</div>`}</div>`;
 }
 
@@ -622,7 +720,7 @@ function vAlumno(id){
   const waInv = a.email ? waLink(a.telefono, invitacion(a)) : null;
   const pend = a.pendiente ? `<div class="notice"><span><b>Registro pendiente.</b> Se anotó desde la app y falta confirmar su alta.</span><button class="btn sm primary" data-act="nuevo-confirmar" data-id="${esc(id)}">Confirmar</button></div>` : "";
   return `<p style="margin:10px 0 0"><a href="#alumnos" class="muted small">← Alumnos</a></p>${pend}
-  <div style="display:flex;gap:12px;align-items:center;margin-top:8px">${avatar(a,true)}<div style="min-width:0"><h2 style="margin:0">${esc(a.nombre)}</h2><span class="pill ${e.k}">${esc(e.t)}</span> ${avisado(a)} <button class="linkbtn small" data-pact="perfil-foto" data-id="${esc(id)}">Cambiar foto</button></div></div>
+  <div style="display:flex;gap:12px;align-items:center;margin-top:8px">${avatar(a,true)}<div style="min-width:0"><h2 style="margin:0">${esc(a.nombre)}</h2><span class="pill ${e.k}">${esc(e.t)}</span> ${avisado(a)} ${vistos(a)} <button class="linkbtn small" data-pact="perfil-foto" data-id="${esc(id)}">Cambiar foto</button></div></div>
   <div class="card" style="margin-top:12px"><div class="grid2 small">
     <div><span class="muted">Plan</span><br>${esc(a.plan||"—")}</div><div><span class="muted">Cuota</span><br><span class="num">${money(a.cuota)}</span></div>
     <div><span class="muted">Pagado hasta</span><br>${a.vence?fdate(a.vence):"Sin pagos"} <button class="linkbtn" data-act="vence" data-id="${esc(id)}">Corregir</button></div><div><span class="muted">Asistencias (30 días)</span><br><span class="num">${vino}</span></div>
@@ -1191,6 +1289,9 @@ async function accionesExtra(act, t){
   else if (act==="rm-usar") usarModelo(S.alumnos.get(id));
   else if (act==="rm-desde") modeloDesdeAlumno(S.alumnos.get(id));
   else if (act==="av-del") borrarAviso((S.avisos||[]).find(v=>v.id===id));
+  else if (act==="ap-ver") verComprobante((S.avisosPago||[]).find(x=>x.id===id));
+  else if (act==="ap-rechazar") rechazarAvisoPago((S.avisosPago||[]).find(x=>x.id===id));
+  else if (act==="ap-confirmar") { const x = (S.avisosPago||[]).find(y=>y.id===id); if (x) pagoForm(x.alumno_id, x.medio); }
   else return false;
   return true;
 }
