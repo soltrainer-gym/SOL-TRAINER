@@ -397,12 +397,14 @@ async function cargarAvisosPago(){
   S.carteles = new Map((cv.data||[]).map(x=>[x.alumno_id+":"+x.vence, x.visto_at]));
 }
 const avisoPagoDe = id => (S.avisosPago||[]).find(x=>x.alumno_id===id);
+// Los mails mandados antes de esta fecha (UTC) no traían la marca de "abierto": de esos no se puede saber si los abrió.
+const MARCA_MAIL_DESDE = "2026-12-08T19:31";
 const fechaAviso = ts => new Date(ts).toLocaleDateString("es-AR",{day:"numeric",month:"short",timeZone:"America/Argentina/Buenos_Aires"});
 function avisado(a){
   const x = S.avisados && S.avisados.get(a.id);
   if (!x || x.vence !== a.vence) return "";
   return `<span class="pill avisado" title="${x.tipo==="vencida"?"Se le mandó el mail de cuota vencida":"Se le mandó el mail de que vence en 2 días"}">✉️ Avisado de la deuda · ${esc(fechaAviso(x.enviado_at))}</span>`
-    + (x.abierto_at ? ` <span class="pill visto si" title="Abrió el mail (dato aproximado: algunos correos no lo informan)">👁 Abrió el mail · ${esc(fechaAviso(x.abierto_at))}</span>` : ` <span class="pill visto no" title="Todavía no abrió el mail (dato aproximado: algunos correos no lo informan)">👁 No abrió el mail</span>`);
+    + (x.abierto_at ? ` <span class="pill visto si" title="Abrió el mail (dato aproximado: algunos correos no lo informan)">👁 Abrió el mail · ${esc(fechaAviso(x.abierto_at))}</span>` : x.enviado_at < MARCA_MAIL_DESDE ? "" : ` <span class="pill visto no" title="Todavía no abrió el mail (dato aproximado: algunos correos no lo informan)">👁 No abrió el mail</span>`);
 }
 // Marcas de "vio el cartel rojo en la app" y "avisó que pagó", para la cuota vencida actual.
 function vistos(a){
