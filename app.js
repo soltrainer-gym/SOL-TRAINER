@@ -29,7 +29,7 @@ const sb = window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY)
 const S = { medic:[], cargas:[], biblio:[], fotos:[], modelos:[], avisos:[], fotoUrl:{}, progEj:{}, progMed:{}, progPose:{}, config:{}, role:null, alumnos:new Map(), pagos:[], asist:new Map(), filter:"todos", q:"", draft:null, editRutina:false, asistFecha:null, ficha:null };
 
 function estado(a){
-  if (a.activo === false) return {k:"off", t:"Inactivo", d:null};
+  if (a.activo === false) return {k:"off", t: a.inactivo_deuda ? "Inactivo por falta de pago" : "Inactivo", d:null};
   if (!a.vence) return {k:"bad", t:"Sin pagos", d:null};
   const d = daysBetween(TODAY, a.vence);
   if (d < 0) return {k:"bad", t:`Vencido hace ${-d} d`, d};
@@ -281,11 +281,13 @@ function renderAlumno(){
     $("#view").innerHTML = `<div class="card stack" style="margin-top:16px"><h3 style="margin:0">¡Gracias por registrarte, ${esc((f.nombre||"").split(" ")[0])}!</h3><p style="margin:0">Tu registro está <b>pendiente de confirmación</b>. El profe lo confirma cuando registra tu primer pago, y ahí vas a ver tu rutina y tu cuota.</p>${f.plan?`<div class="small muted">Plan elegido: ${esc(f.plan)}${f.cuota?` · Cuota ${money(f.cuota)}`:""}</div>`:""}<button class="btn" id="reint">Volver a cargar</button></div>${comoPagar(f)}`;
     $("#reint").onclick = cargarAlumno; const ca = $("#copiar-alias"); if (ca) ca.onclick = () => copy(S.config.alias); return;
   }
-  const e = estado(f);
+  // Inactivo por falta de pago (lo pasa avisos-cuota a los 10 días de vencida): cartel rojo y rutina en pausa hasta que se registre el pago.
+  const inactivoDeuda = f.activo === false && !!f.inactivo_deuda;
+  const e = inactivoDeuda ? { ...estado({ ...f, activo:true }), k:"bad", t:"Perfil inactivo" } : estado(f);
   const big = e.d==null ? "—" : e.d<0 ? `${-e.d}` : `${e.d}`;
   const label = e.d==null ? "Todavía no hay pagos registrados" : e.d<0 ? `días de atraso · venció el ${fdate(f.vence)}` : e.d===0 ? "Tu cuota vence hoy" : `días hasta tu próximo pago (${fdate(f.vence)})`;
   const dias = (f.rutina && f.rutina.dias) || [];
-  const alerta = e.k==="bad" && e.d!=null ? cartelVencida(f, e)
+  const alerta = inactivoDeuda ? cartelVencida(f, e, true) : e.k==="bad" && e.d!=null ? cartelVencida(f, e)
     : e.k==="warn" ? `<div class="notice"><span><b>${e.d===0 ? "Tu cuota vence hoy." : `Tu cuota vence en ${e.d} ${e.d===1?"día":"días"}.`}</b> Podés abonar en el gym o por transferencia.</span></div>` : "";
   const cumple = esCumple(f.nacimiento) ? `<div class="notice" style="font-size:16px"><span>🎉 <b>¡Feliz cumpleaños, ${esc((f.nombre||"").split(" ")[0])}!</b> Todo el equipo de ${esc(GYM)} te desea un gran día.</span></div>` : "";
   const avisos = avisosVigentes().map(v=>`<div class="notice aviso-gral"><span><b>📢 Aviso de ${esc(GYM)}</b><span class="msg">${esc(v.mensaje)}</span></span><span class="small muted">${fdate(v.created_at.slice(0,10))}</span></div>`).join("");
@@ -299,7 +301,7 @@ function renderAlumno(){
   ${comoPagar(f)}
   <div class="band"><div class="cell"><small>Viniste en los últimos 30 días</small><b>${f.asistencias_30 ?? 0} veces</b></div></div>
   <h2>Tu rutina</h2>
-  ${dias.length ? rutinaView({rutina:f.rutina}, true) + `<p class="small muted" style="margin:6px 2px 0">Al terminar cada serie tocá <b>⏱</b> en el ejercicio: arranca el descanso y lleva la cuenta de tus series.</p>` + (f.rutina_actualizada ? `<p class="small muted">Actualizada el ${fdate(f.rutina_actualizada)}</p>` : "") : `<div class="empty card">Tu profe todavía no cargó tu rutina.</div>`}
+  ${inactivoDeuda && OCULTAR_RUTINA_INACTIVO ? `<div class="empty card">🔒 Tu rutina está en pausa mientras tu perfil esté inactivo. Vuelve a aparecer apenas se registre tu pago.</div>` : dias.length ? rutinaView({rutina:f.rutina}, true) + `<p class="small muted" style="margin:6px 2px 0">Al terminar cada serie tocá <b>⏱</b> en el ejercicio: arranca el descanso y lleva la cuenta de tus series.</p>` + (f.rutina_actualizada ? `<p class="small muted">Actualizada el ${fdate(f.rutina_actualizada)}</p>` : "") : `<div class="empty card">Tu profe todavía no cargó tu rutina.</div>`}
   <h2>Tu progreso</h2>
   ${f.id ? progresoView(f.id, false) : ""}
   <h2>Tus archivos</h2>
@@ -309,7 +311,7 @@ function renderAlumno(){
   $("#sq-editar").onclick = () => openSheet("Tu cuestionario de salud", `<form id="fsq" class="stack"><p class="small muted" style="margin:0">Si cambió algo (una lesión nueva, una medicación), actualizalo acá. ${SALUD_INTRO}</p>${saludCampos(f.salud)}<button class="btn primary" type="submit" style="justify-content:center">Guardar</button></form>`, () => {
     $("#fsq").onsubmit = e => { e.preventDefault(); guardarSaludAlumno(e.target, e.target.querySelector("button[type=submit]")); };
   });
-  pintarPush(); pintarFotos(); if (window.Crono) Crono.mostrar(true);
+  pintarPush(); pintarFotos(); if (window.Crono) Crono.mostrar(!(inactivoDeuda && OCULTAR_RUTINA_INACTIVO));
   const ca = $("#copiar-alias"); if (ca) ca.onclick = () => copy(S.config.alias);
   const yp = $("#ya-pague"); if (yp) yp.onclick = () => yaPague(f);
   // Le avisamos a la profe que el alumno vio el cartel rojo (una vez por vencimiento).
@@ -319,7 +321,9 @@ function renderAlumno(){
 /* ----- Cuota vencida: cartel rojo fijo + "Ya pagué" ----- */
 // Aviso de pago del alumno para el vencimiento actual (si pagó y la profe lo registra, cambia "vence" y deja de contar).
 const avisoPagoActual = f => { const x = S.miAvisoPago; return x && x.vence === f.vence ? x : null; };
-function cartelVencida(f, e){
+// Si el alumno quedó inactivo por falta de pago, ¿se le oculta la rutina hasta que pague?
+const OCULTAR_RUTINA_INACTIVO = true;
+function cartelVencida(f, e, inactivo = false){
   const x = avisoPagoActual(f), nom = esc((f.nombre||"").split(" ")[0]);
   if (x && x.estado === "pendiente") return `<div class="okbox" style="margin-top:12px"><b>👍 ¡Gracias, ${nom}! Le avisamos a la profe que pagaste.</b><br>Tu pago queda <b class="warn-t">pendiente de confirmar</b>. Cuando lo registre, este cartel desaparece solo.
     <div style="margin-top:8px"><button class="linkbtn small" id="ya-pague">Corregir o adjuntar el comprobante</button></div></div>`;
@@ -327,8 +331,10 @@ function cartelVencida(f, e){
   const wa = c.whatsapp ? waLink(c.whatsapp, `Hola! Soy ${f.nombre}. Te transferí la cuota, te adjunto el comprobante. Cuota de ${GYM}.`) : null;
   const dias = -e.d;
   return `<div class="venc" role="alert">
-    <div class="venc-t"><span class="venc-ic" aria-hidden="true">⚠️</span><h3>${dias===0?"Tu cuota vence hoy":`Tu cuota venció ${dias===1?"ayer":`hace ${dias} días`}`}</h3></div>
-    ${x && x.estado === "rechazado" ? `<p><b>La profe todavía no encontró tu pago.</b> Si ya pagaste, mandale el comprobante por WhatsApp.</p>` : `<p>${nom}, para seguir recibiendo tu entrenamiento personalizado renová tu cuota. Si ya pagaste, avisanos con un toque.</p>`}
+    ${inactivo ? `<div class="venc-t"><span class="venc-ic" aria-hidden="true">🔒</span><h3>Tu perfil quedó inactivo</h3></div>
+    <p>${nom}, tu cuota venció el <b>${esc(fdate(f.vence))}</b> (hace ${dias} días) y todavía no registramos tu pago.${OCULTAR_RUTINA_INACTIVO ? " Tu rutina queda en pausa." : ""} <b>Renová tu cuota y tu perfil se reactiva apenas se registre el pago.</b></p>`
+    : `<div class="venc-t"><span class="venc-ic" aria-hidden="true">⚠️</span><h3>${dias===0?"Tu cuota vence hoy":`Tu cuota venció ${dias===1?"ayer":`hace ${dias} días`}`}</h3></div>`}
+    ${x && x.estado === "rechazado" ? `<p><b>La profe todavía no encontró tu pago.</b> Si ya pagaste, mandale el comprobante por WhatsApp.</p>` : inactivo ? `<p>Si ya pagaste, avisanos con un toque.</p>` : `<p>${nom}, para seguir recibiendo tu entrenamiento personalizado renová tu cuota. Si ya pagaste, avisanos con un toque.</p>`}
     <div class="venc-b">
       <button class="btn venc-pague" id="ya-pague">✅ Ya pagué · Avisar pago</button>
       ${wa?`<a class="btn venc-wa" href="${esc(wa)}" target="_blank" rel="noopener">💬 Mandar comprobante por WhatsApp</a>`:""}
@@ -524,12 +530,13 @@ function alumnoForm(a){
 }
 
 function pagoForm(alumnoId, medio){
-  const lista = activos();
+  // También los que quedaron inactivos por falta de pago (al registrar el pago se reactivan solos) y el alumno elegido.
+  const lista = [...activos(), ...[...S.alumnos.values()].filter(a => !a.pendiente && a.activo === false && (a.inactivo_deuda || a.id === alumnoId)).sort((x,y)=>x.nombre.localeCompare(y.nombre,"es"))];
   if (!lista.length) { toast("Primero agregá un alumno"); return; }
   const sel = alumnoId || lista[0].id;
   openSheet("Registrar pago", `
   <form id="fp" class="stack">
-    <label class="f">Alumno<select id="fp-al">${lista.map(a=>`<option value="${esc(a.id)}" ${a.id===sel?"selected":""}>${esc(a.nombre)}</option>`).join("")}</select></label>
+    <label class="f">Alumno<select id="fp-al">${lista.map(a=>`<option value="${esc(a.id)}" ${a.id===sel?"selected":""}>${esc(a.nombre)}${a.activo===false?" (inactivo)":""}</option>`).join("")}</select></label>
     <div class="grid2">
       <label class="f">Meses que paga<select id="fp-meses"><option value="1">1 mes</option><option value="2">2 meses</option><option value="3">3 meses</option><option value="6">6 meses</option></select></label>
       <label class="f">Monto ($)<input id="fp-monto" inputmode="numeric"></label>
@@ -721,7 +728,8 @@ function vAlumno(id){
   const wa = waLink(a.telefono, recordatorio(a));
   const waInv = a.email ? waLink(a.telefono, invitacion(a)) : null;
   const pend = a.pendiente ? `<div class="notice"><span><b>Registro pendiente.</b> Se anotó desde la app y falta confirmar su alta.</span><button class="btn sm primary" data-act="nuevo-confirmar" data-id="${esc(id)}">Confirmar</button></div>` : "";
-  return `<p style="margin:10px 0 0"><a href="#alumnos" class="muted small">← Alumnos</a></p>${pend}
+  const inact = a.activo === false && a.inactivo_deuda ? `<div class="notice err"><span><b>Pasó a inactivo el ${esc(fdate(a.inactivo_deuda))}</b> por llevar 10 días con la cuota vencida. Ya le avisamos por mail y en la app. Cuando registres su pago, se reactiva solo.</span></div>` : "";
+  return `<p style="margin:10px 0 0"><a href="#alumnos" class="muted small">← Alumnos</a></p>${pend}${inact}
   <div style="display:flex;gap:12px;align-items:center;margin-top:8px">${avatar(a,true)}<div style="min-width:0"><h2 style="margin:0">${esc(a.nombre)}</h2><span class="pill ${e.k}">${esc(e.t)}</span> ${avisado(a)} ${vistos(a)} <button class="linkbtn small" data-pact="perfil-foto" data-id="${esc(id)}">Cambiar foto</button></div></div>
   <div class="card" style="margin-top:12px"><div class="grid2 small">
     <div><span class="muted">Plan</span><br>${esc(a.plan||"—")}</div><div><span class="muted">Cuota</span><br><span class="num">${money(a.cuota)}</span></div>
