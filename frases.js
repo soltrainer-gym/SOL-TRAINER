@@ -112,7 +112,14 @@ window.SOL_FRASES = [
 "Lo lograste ayer, lo vas a lograr hoy.",
 "Un día a la vez. Hoy, con todo.",
 ];
+// Frase especial con fecha: se muestra en lugar de la frase del día entre "desde" y "hasta" (inclusive).
+// Pasada la fecha "hasta", vuelve sola la frase normal.
+window.SOL_FRASES_ESPECIALES = [
+  { desde: "2026-12-13", hasta: "2026-12-16", texto: "“Hay despedidas que no cierran una historia; simplemente nos obligan a aprender a vivir con una parte del corazón mirando hacia atrás.” 🥀" },
+];
 window.SOL_FRASE_DEL_DIA = function (isoFecha) {
+  const esp = (window.SOL_FRASES_ESPECIALES || []).find(f => isoFecha >= f.desde && isoFecha <= f.hasta);
+  if (esp) return esp.texto;
   const L = window.SOL_FRASES; const [y, m, d] = isoFecha.split("-").map(Number);
   const dia = Math.round(Date.UTC(y, m - 1, d) / 86400000); // días desde 1970: cambia a la medianoche
   return L[((dia * 37) % L.length + L.length) % L.length]; // 37 salta por la lista para que no se repita el orden obvio
