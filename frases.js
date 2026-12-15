@@ -115,7 +115,7 @@ window.SOL_FRASES = [
 // Frase especial con fecha: se muestra en lugar de la frase del día entre "desde" y "hasta" (inclusive).
 // Pasada la fecha "hasta", vuelve sola la frase normal.
 window.SOL_FRASES_ESPECIALES = [
-  { desde: "2026-12-13", hasta: "2026-12-16", texto: "“Hay despedidas que no cierran una historia; simplemente nos obligan a aprender a vivir con una parte del corazón mirando hacia atrás.” 🥀" },
+  { desde: "2026-12-13", hasta: "2026-12-14", texto: "“Hay despedidas que no cierran una historia; simplemente nos obligan a aprender a vivir con una parte del corazón mirando hacia atrás.” 🥀" },
 ];
 window.SOL_FRASE_DEL_DIA = function (isoFecha) {
   const esp = (window.SOL_FRASES_ESPECIALES || []).find(f => isoFecha >= f.desde && isoFecha <= f.hasta);
