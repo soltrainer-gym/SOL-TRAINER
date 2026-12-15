@@ -281,7 +281,7 @@ function renderAlumno(){
     $("#view").innerHTML = `<div class="card stack" style="margin-top:16px"><h3 style="margin:0">¡Gracias por registrarte, ${esc((f.nombre||"").split(" ")[0])}!</h3><p style="margin:0">Tu registro está <b>pendiente de confirmación</b>. El profe lo confirma cuando registra tu primer pago, y ahí vas a ver tu rutina y tu cuota.</p>${f.plan?`<div class="small muted">Plan elegido: ${esc(f.plan)}${f.cuota?` · Cuota ${money(f.cuota)}`:""}</div>`:""}<button class="btn" id="reint">Volver a cargar</button></div>${comoPagar(f)}`;
     $("#reint").onclick = cargarAlumno; const ca = $("#copiar-alias"); if (ca) ca.onclick = () => copy(S.config.alias); return;
   }
-  // Inactivo por falta de pago (lo pasa avisos-cuota a los 10 días de vencida): cartel rojo y rutina en pausa hasta que se registre el pago.
+  // Inactivo por falta de pago (lo pasa avisos-cuota a los DIAS_INACTIVO días de vencida): cartel rojo y rutina en pausa hasta que se registre el pago.
   const inactivoDeuda = f.activo === false && !!f.inactivo_deuda;
   const e = inactivoDeuda ? { ...estado({ ...f, activo:true }), k:"bad", t:"Perfil inactivo" } : estado(f);
   const big = e.d==null ? "—" : e.d<0 ? `${-e.d}` : `${e.d}`;
@@ -323,6 +323,8 @@ function renderAlumno(){
 const avisoPagoActual = f => { const x = S.miAvisoPago; return x && x.vence === f.vence ? x : null; };
 // Si el alumno quedó inactivo por falta de pago, ¿se le oculta la rutina hasta que pague?
 const OCULTAR_RUTINA_INACTIVO = true;
+// Días de cuota vencida sin pagar para pasar a inactivo (tiene que coincidir con DIAS_INACTIVO de avisos-cuota).
+const DIAS_INACTIVO = 15;
 function cartelVencida(f, e, inactivo = false){
   const x = avisoPagoActual(f), nom = esc((f.nombre||"").split(" ")[0]);
   if (x && x.estado === "pendiente") return `<div class="okbox" style="margin-top:12px"><b>👍 ¡Gracias, ${nom}! Le avisamos a la profe que pagaste.</b><br>Tu pago queda <b class="warn-t">pendiente de confirmar</b>. Cuando lo registre, este cartel desaparece solo.
@@ -728,7 +730,7 @@ function vAlumno(id){
   const wa = waLink(a.telefono, recordatorio(a));
   const waInv = a.email ? waLink(a.telefono, invitacion(a)) : null;
   const pend = a.pendiente ? `<div class="notice"><span><b>Registro pendiente.</b> Se anotó desde la app y falta confirmar su alta.</span><button class="btn sm primary" data-act="nuevo-confirmar" data-id="${esc(id)}">Confirmar</button></div>` : "";
-  const inact = a.activo === false && a.inactivo_deuda ? `<div class="notice err"><span><b>Pasó a inactivo el ${esc(fdate(a.inactivo_deuda))}</b> por llevar 10 días con la cuota vencida. Ya le avisamos por mail y en la app. Cuando registres su pago, se reactiva solo.</span></div>` : "";
+  const inact = a.activo === false && a.inactivo_deuda ? `<div class="notice err"><span><b>Pasó a inactivo el ${esc(fdate(a.inactivo_deuda))}</b> por llevar ${DIAS_INACTIVO} días con la cuota vencida. Ya le avisamos por mail y en la app. Cuando registres su pago, se reactiva solo.</span></div>` : "";
   return `<p style="margin:10px 0 0"><a href="#alumnos" class="muted small">← Alumnos</a></p>${pend}${inact}
   <div style="display:flex;gap:12px;align-items:center;margin-top:8px">${avatar(a,true)}<div style="min-width:0"><h2 style="margin:0">${esc(a.nombre)}</h2><span class="pill ${e.k}">${esc(e.t)}</span> ${avisado(a)} ${vistos(a)} <button class="linkbtn small" data-pact="perfil-foto" data-id="${esc(id)}">Cambiar foto</button></div></div>
   <div class="card" style="margin-top:12px"><div class="grid2 small">
