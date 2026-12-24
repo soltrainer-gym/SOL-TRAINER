@@ -24,7 +24,30 @@ if (!window.supabase || !CFG.SUPABASE_URL || CFG.SUPABASE_URL.includes("TU-PROYE
   $("#view").innerHTML = `<div class="notice err">Falta configurar la conexión con la base de datos (archivo config.js).</div>`;
   return;
 }
-const sb = window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY);
+// El permiso de entrada (token) dura una hora y supabase-js lo renueva mirando el reloj del celular. Si el reloj está
+// atrasado lo cree vigente y el servidor lo rechaza: en ese caso se renueva igual y se repite el pedido una sola vez.
+let renovando = null, ultimoToken = null;
+function renovarToken(){
+  if (!renovando) renovando = sb.auth.refreshSession()
+    .then(({ data }) => (ultimoToken = (data.session && data.session.access_token) || null), () => null)
+    .finally(() => { renovando = null; });
+  return renovando;
+}
+async function tokenVencido(r){
+  if (r.status === 401) return true;
+  if (r.status !== 400 && r.status !== 403) return false; // Storage avisa el vencimiento con 400 o 403
+  return /jwt expired|"?exp\\?"? claim/i.test(await r.clone().text().catch(() => ""));
+}
+async function fetchConSesion(url, opts){
+  const r = await fetch(url, opts);
+  const h = new Headers(opts && opts.headers), usado = (h.get("Authorization") || "").replace(/^Bearer /, "");
+  if (String(url).includes("/auth/v1/") || usado.split(".").length !== 3 || !(await tokenVencido(r))) return r;
+  const nuevo = ultimoToken && ultimoToken !== usado ? ultimoToken : await renovarToken();
+  if (!nuevo) return r;
+  h.set("Authorization", `Bearer ${nuevo}`);
+  return fetch(url, { ...opts, headers: h });
+}
+const sb = window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY, { global: { fetch: fetchConSesion } });
 
 const S = { medic:[], cargas:[], biblio:[], fotos:[], modelos:[], avisos:[], fotoUrl:{}, progEj:{}, progMed:{}, progPose:{}, config:{}, role:null, alumnos:new Map(), pagos:[], asist:new Map(), filter:"todos", q:"", draft:null, editRutina:false, asistFecha:null, ficha:null };
 
@@ -47,6 +70,16 @@ function toast(msg){ const t = document.createElement("div"); t.className="toast
 async function copy(text){ try{ await navigator.clipboard.writeText(text); toast("Copiado"); }catch{ openSheet("Copiá el texto", `<textarea id="cp" style="min-height:180px">${esc(text)}</textarea>`); setTimeout(()=>{const c=$("#cp"); c&&c.select();},50); } }
 function waLink(tel, text){ let d=(tel||"").replace(/\D/g,""); if(!d) return null; if(!d.startsWith("54")) d="549"+d.replace(/^0/,""); return `https://wa.me/${d}?text=${encodeURIComponent(text)}`; }
 const errMsg = e => (e && (e.message || e.error_description)) || "error desconocido";
+
+// Pantalla de error con salida: explica qué revisar y deja volver a intentar.
+function errorCarga(donde, e, reintentar){
+  const m = errMsg(e), vencida = /jwt|token|claim/i.test(m), red = /fetch|network|load failed/i.test(m);
+  const txt = vencida ? "No pudimos renovar tu sesión. Fijate que la fecha y la hora del celular estén en automático y que tengas internet, y volvé a intentar."
+    : red ? "No pudimos conectar. Revisá tu conexión a internet y volvé a intentar."
+    : `No pudimos cargar los datos: ${esc(m)}`;
+  $(donde).innerHTML = `<div class="notice err" style="margin-top:16px"><span>${txt}</span><button class="btn" id="reintentar">Reintentar</button></div>`;
+  $("#reintentar").onclick = async ev => { ev.target.disabled = true; ev.target.textContent = "Conectando…"; try { await reintentar(); } catch (x) { errorCarga(donde, x, reintentar); } };
+}
 
 const recargar = () => S.role==="admin" ? cargarAdmin() : cargarAlumno();
 async function run(fn, okMsg){
@@ -263,7 +296,7 @@ function comoPagar(f){
 async function cargarAlumno(){
   const [{ data, error }, arch, ap] = await Promise.all([sb.rpc("mi_ficha"), sb.from("archivos").select("*").order("created_at",{ascending:false}), sb.from("avisos_pago").select("*").order("created_at",{ascending:false}).limit(1), cargarConfig(), cargarExtras()]);
   S.misArchivos = arch.data || []; S.miAvisoPago = (ap.data || [])[0] || null;
-  if (error) { $("#view").innerHTML = `<div class="notice err">No pudimos cargar tus datos: ${esc(errMsg(error))}</div>`; return; }
+  if (error) return errorCarga("#view", error, cargarAlumno);
   S.ficha = data; renderAlumno();
 }
 function renderAlumno(){
@@ -450,7 +483,7 @@ async function cargarAdmin(){
   ]);
   const err = a.error || p.error || s.error || f.error;
   S.archivos = f.data || [];
-  if (err) { $("#status").innerHTML = `<div class="notice err">No pudimos cargar los datos: ${esc(errMsg(err))}</div>`; return; }
+  if (err) return errorCarga("#status", err, cargarAdmin);
   $("#status").innerHTML = "";
   S.alumnos = new Map(a.data.map(x=>[x.id,x]));
   const nom = id => (S.alumnos.get(id)||{}).nombre || "Alumno borrado";
@@ -1442,12 +1475,19 @@ async function pintarPush(){
 
 /* =================== Arranque =================== */
 async function iniciar(){
-  const { data:{ session } } = await sb.auth.getSession();
+  const lento = setTimeout(() => { $("#view").innerHTML = `<div class="empty">Está tardando en conectar. Revisá tu conexión a internet…</div>`; }, 8000);
+  const { data:{ session }, error: errSesion } = await sb.auth.getSession();
+  clearTimeout(lento);
+  if (!session && errSesion && errSesion.name === "AuthRetryableFetchError") return errorCarga("#view", errSesion, iniciar); // sin internet: no mandar al login
   if (!session) { S.role=null; return vLogin(); }
   if (RECOVERY && !S.recoveryDone) { S.recoveryDone = true; return vLogin("nueva"); }
   S.email = session.user.email;
   const { data: admin, error } = await sb.rpc("soy_admin");
-  if (error) { $("#view").innerHTML = `<div class="notice err">No pudimos conectar: ${esc(errMsg(error))}</div>`; return; }
+  if (error) {
+    const { data:{ session: sigue } } = await sb.auth.getSession();
+    if (!sigue) { S.role=null; vLogin(); toast("Tu sesión se cerró. Volvé a entrar."); return; } // ya no se puede renovar
+    return errorCarga("#view", error, iniciar);
+  }
   S.role = admin ? "admin" : "alumno";
   if (S.role==="admin") { $("#view").innerHTML = `<div class="empty">Cargando tus alumnos…</div>`; $("#top").hidden=false; await cargarAdmin(); }
   else await cargarAlumno();
