@@ -9,6 +9,8 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`
 const parse = s => { const [y,m,d] = s.split("-").map(Number); return new Date(y, m-1, d); };
 let TODAY = iso(new Date());
 const addMonths = (s, n) => { const d = parse(s); const day = d.getDate(); d.setDate(1); d.setMonth(d.getMonth()+n); const last = new Date(d.getFullYear(), d.getMonth()+1, 0).getDate(); d.setDate(Math.min(day,last)); return iso(d); };
+// Los "created_at" vienen en hora universal: a la noche ya marcan el día siguiente. Se pasan al día de Argentina.
+const diaAR = ts => new Intl.DateTimeFormat("en-CA", { timeZone:"America/Argentina/Buenos_Aires", year:"numeric", month:"2-digit", day:"2-digit" }).format(new Date(ts));
 const daysBetween = (a, b) => Math.round((parse(b) - parse(a)) / 86400000);
 const money = n => new Intl.NumberFormat("es-AR",{style:"currency",currency:"ARS",maximumFractionDigits:0}).format(n||0);
 const fdate = s => s ? parse(s).toLocaleDateString("es-AR",{day:"numeric",month:"short"}) : "—";
@@ -16,6 +18,7 @@ const fdateLong = s => s ? parse(s).toLocaleDateString("es-AR",{weekday:"long",d
 const initials = n => (n||"?").split(/\s+/).filter(Boolean).slice(0,2).map(w=>w[0].toUpperCase()).join("");
 const fotoPerfil = id => `${id}/perfil/foto.jpg`;
 const avatar = (a, grande) => `<div class="avatar${grande?" grande":""}">${esc(initials(a.nombre))}${a.id?`<img data-foto="${esc(fotoPerfil(a.id))}" alt="">`:""}</div>`;
+const LINK_ERROR = /[#&?]error(_code|_description)?=/.test(location.hash + location.search);
 const RECOVERY = /type=recovery/.test(location.hash);
 const APP_URL = location.origin + location.pathname.replace(/index\.html$/, "");
 $("#today").textContent = fdateLong(TODAY);
@@ -52,7 +55,7 @@ const sb = window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY,
 const S = { medic:[], cargas:[], biblio:[], fotos:[], modelos:[], avisos:[], fotoUrl:{}, progEj:{}, progMed:{}, progPose:{}, config:{}, role:null, alumnos:new Map(), pagos:[], asist:new Map(), filter:"todos", q:"", draft:null, editRutina:false, asistFecha:null, ficha:null };
 
 function estado(a){
-  if (a.activo === false) return {k:"off", t:"Inactivo", d:null};
+  if (a.activo === false) return {k:"off", t: a.inactivo_deuda ? "Inactivo por falta de pago" : "Inactivo", d:null};
   if (!a.vence) return {k:"bad", t:"Sin pagos", d:null};
   const d = daysBetween(TODAY, a.vence);
   if (d < 0) return {k:"bad", t:`Vencido hace ${-d} d`, d};
@@ -68,7 +71,16 @@ const tipHoy = () => { const x = window.SOL_TIP_DEL_DIA && window.SOL_TIP_DEL_DI
   return `<div class="tip"><span class="tip-ic" aria-hidden="true">${ic}</span><div><small>Tip del día · ${nom}</small><p>${esc(x[1])}</p></div></div>`; };
 function toast(msg){ const t = document.createElement("div"); t.className="toast"; t.textContent=msg; document.body.appendChild(t); setTimeout(()=>t.remove(),2600); }
 async function copy(text){ try{ await navigator.clipboard.writeText(text); toast("Copiado"); }catch{ openSheet("Copiá el texto", `<textarea id="cp" style="min-height:180px">${esc(text)}</textarea>`); setTimeout(()=>{const c=$("#cp"); c&&c.select();},50); } }
-function waLink(tel, text){ let d=(tel||"").replace(/\D/g,""); if(!d) return null; if(!d.startsWith("54")) d="549"+d.replace(/^0/,""); return `https://wa.me/${d}?text=${encodeURIComponent(text)}`; }
+// Celular argentino como lo pide WhatsApp: 549 + característica + número (sin 0 ni 15).
+function telAR(tel){
+  let d = (tel||"").replace(/\D/g,"").replace(/^00/,""); if (!d) return "";
+  if (d.startsWith("54") && d.length >= 12) d = d.slice(2);
+  else if (/^\s*(\+|00)/.test(tel)) return d; // número de otro país
+  d = d.replace(/^0/,""); if (d.length === 11 && d[0] === "9") d = d.slice(1); d = d.replace(/^0/,"");
+  if (d.length === 12) d = d.replace(/^(11|[23]\d{2}|[23]\d{3})15/, "$1");
+  return "549" + d;
+}
+function waLink(tel, text){ const d = telAR(tel); if (!d) return null; return `https://wa.me/${d}?text=${encodeURIComponent(text)}`; }
 const errMsg = e => (e && (e.message || e.error_description)) || "error desconocido";
 
 // Pantalla de error con salida: explica qué revisar y deja volver a intentar.
@@ -82,9 +94,13 @@ function errorCarga(donde, e, reintentar){
 }
 
 const recargar = () => S.role==="admin" ? cargarAdmin() : cargarAlumno();
+let guardando = false; // evita que un doble toque registre dos veces lo mismo (por ejemplo, un pago)
 async function run(fn, okMsg){
+  if (guardando) return false;
+  guardando = true;
   try { const r = await fn(); if (r && r.error) throw r.error; if (okMsg) toast(okMsg); await recargar(); return true; }
   catch(e){ toast("No se pudo guardar: " + errMsg(e)); return false; }
+  finally { guardando = false; }
 }
 
 /* ---------- Sheet ---------- */
@@ -102,7 +118,7 @@ const TIPOS = { dieta:"Dieta", rutina:"Rutina", otro:"Otro" };
 const kb = n => n > 1048576 ? (n/1048576).toFixed(1)+" MB" : Math.max(1,Math.round(n/1024))+" KB";
 function archivosLista(lista, admin){
   if (!lista.length) return `<div class="empty">${admin ? "Todavía no subiste archivos para este alumno." : "Tu profe todavía no te subió archivos."}</div>`;
-  return lista.map(f => `<div class="row"><div class="avatar" style="font-size:12px">${f.tipo==="dieta"?"DIE":f.tipo==="rutina"?"RUT":"DOC"}</div><div class="main"><div class="name">${esc(f.nombre)}</div><div class="muted small">${!admin && daysBetween(f.created_at.slice(0,10), TODAY) <= 7 ? '<span class="pill ok">Nuevo</span> ' : ""}${esc(TIPOS[f.tipo]||"Otro")} · ${fdate(f.created_at.slice(0,10))}${f.tamano?` · ${kb(f.tamano)}`:""}</div></div><div class="actions"><button class="btn sm" data-abrir="${esc(f.path)}">Abrir</button>${admin?`<button class="btn sm danger" data-act="arch-del" data-id="${esc(f.id)}" aria-label="Borrar archivo">✕</button>`:""}</div></div>`).join("");
+  return lista.map(f => `<div class="row"><div class="avatar" style="font-size:12px">${f.tipo==="dieta"?"DIE":f.tipo==="rutina"?"RUT":"DOC"}</div><div class="main"><div class="name">${esc(f.nombre)}</div><div class="muted small">${!admin && daysBetween(diaAR(f.created_at), TODAY) <= 7 ? '<span class="pill ok">Nuevo</span> ' : ""}${esc(TIPOS[f.tipo]||"Otro")} · ${fdate(diaAR(f.created_at))}${f.tamano?` · ${kb(f.tamano)}`:""}</div></div><div class="actions"><button class="btn sm" data-abrir="${esc(f.path)}">Abrir</button>${admin?`<button class="btn sm danger" data-act="arch-del" data-id="${esc(f.id)}" aria-label="Borrar archivo">✕</button>`:""}</div></div>`).join("");
 }
 document.addEventListener("click", async e => {
   const b = e.target.closest("[data-abrir]"); if (!b) return;
@@ -128,6 +144,7 @@ async function subirArchivo(alumnoId){
     ok++;
   }
   if (ok) toast((ok===1 ? "Archivo subido" : `${ok} archivos subidos`) + ". Le avisamos al alumno.");
+  eligiendoArchivo = 0;
   await cargarAdmin();
 }
 
@@ -314,14 +331,16 @@ function renderAlumno(){
     $("#view").innerHTML = `<div class="card stack" style="margin-top:16px"><h3 style="margin:0">¡Gracias por registrarte, ${esc((f.nombre||"").split(" ")[0])}!</h3><p style="margin:0">Tu registro está <b>pendiente de confirmación</b>. El profe lo confirma cuando registra tu primer pago, y ahí vas a ver tu rutina y tu cuota.</p>${f.plan?`<div class="small muted">Plan elegido: ${esc(f.plan)}${f.cuota?` · Cuota ${money(f.cuota)}`:""}</div>`:""}<button class="btn" id="reint">Volver a cargar</button></div>${comoPagar(f)}`;
     $("#reint").onclick = cargarAlumno; const ca = $("#copiar-alias"); if (ca) ca.onclick = () => copy(S.config.alias); return;
   }
-  const e = estado(f);
+  // Inactivo por falta de pago (lo pasa avisos-cuota a los DIAS_INACTIVO días de vencida): cartel rojo y rutina en pausa hasta que se registre el pago.
+  const inactivoDeuda = f.activo === false && !!f.inactivo_deuda;
+  const e = inactivoDeuda ? { ...estado({ ...f, activo:true }), k:"bad", t:"Perfil inactivo" } : estado(f);
   const big = e.d==null ? "—" : e.d<0 ? `${-e.d}` : `${e.d}`;
-  const label = e.d==null ? "Todavía no hay pagos registrados" : e.d<0 ? `días de atraso · venció el ${fdate(f.vence)}` : e.d===0 ? "Tu cuota vence hoy" : `días hasta tu próximo pago (${fdate(f.vence)})`;
+  const label = e.k==="off" ? "Tu perfil está inactivo. Hablá con tu profe para volver." : e.d==null ? "Todavía no hay pagos registrados" : e.d<0 ? `días de atraso · venció el ${fdate(f.vence)}` : e.d===0 ? "Tu cuota vence hoy" : `días hasta tu próximo pago (${fdate(f.vence)})`;
   const dias = (f.rutina && f.rutina.dias) || [];
-  const alerta = e.k==="bad" && e.d!=null ? cartelVencida(f, e)
+  const alerta = inactivoDeuda ? cartelVencida(f, e, true) : e.k==="bad" && e.d!=null ? cartelVencida(f, e)
     : e.k==="warn" ? `<div class="notice"><span><b>${e.d===0 ? "Tu cuota vence hoy." : `Tu cuota vence en ${e.d} ${e.d===1?"día":"días"}.`}</b> Podés abonar en el gym o por transferencia.</span></div>` : "";
   const cumple = esCumple(f.nacimiento) ? `<div class="notice" style="font-size:16px"><span>🎉 <b>¡Feliz cumpleaños, ${esc((f.nombre||"").split(" ")[0])}!</b> Todo el equipo de ${esc(GYM)} te desea un gran día.</span></div>` : "";
-  const avisos = avisosVigentes().map(v=>`<div class="notice aviso-gral"><span><b>📢 Aviso de ${esc(GYM)}</b><span class="msg">${esc(v.mensaje)}</span></span><span class="small muted">${fdate(v.created_at.slice(0,10))}</span></div>`).join("");
+  const avisos = avisosVigentes().map(v=>`<div class="notice aviso-gral"><span><b>📢 Aviso de ${esc(GYM)}</b><span class="msg">${esc(v.mensaje)}</span></span><span class="small muted">${fdate(diaAR(v.created_at))}</span></div>`).join("");
   $("#view").innerHTML = `${avisos}${cumple}${alerta}<div id="push-box" style="margin-top:10px"></div>
   <div class="hola">${f.id?`<button class="avatar-btn" data-pact="perfil-foto" data-id="${esc(f.id)}" aria-label="Cambiar mi foto de perfil">${avatar(f,true)}<span class="avatar-cam" aria-hidden="true">📷</span></button>`:""}<div><h2>Hola, ${esc((f.nombre||"").split(" ")[0])}</h2>${f.id?`<button class="linkbtn small" data-pact="perfil-foto" data-id="${esc(f.id)}">Tu foto de perfil</button>`:""}</div></div>
   ${fraseHoy()}${tipHoy()}
@@ -332,7 +351,7 @@ function renderAlumno(){
   ${comoPagar(f)}
   <div class="band"><div class="cell"><small>Viniste en los últimos 30 días</small><b>${f.asistencias_30 ?? 0} veces</b></div></div>
   <h2>Tu rutina</h2>
-  ${dias.length ? rutinaView({rutina:f.rutina}, true) + `<p class="small muted" style="margin:6px 2px 0">Al terminar cada serie tocá <b>⏱</b> en el ejercicio: arranca el descanso y lleva la cuenta de tus series.</p>` + (f.rutina_actualizada ? `<p class="small muted">Actualizada el ${fdate(f.rutina_actualizada)}</p>` : "") : `<div class="empty card">Tu profe todavía no cargó tu rutina.</div>`}
+  ${inactivoDeuda && OCULTAR_RUTINA_INACTIVO ? `<div class="empty card">🔒 Tu rutina está en pausa mientras tu perfil esté inactivo. Vuelve a aparecer apenas se registre tu pago.</div>` : dias.length ? rutinaView({rutina:f.rutina}, true) + `<p class="small muted" style="margin:6px 2px 0">Al terminar cada serie tocá <b>⏱</b> en el ejercicio: arranca el descanso y lleva la cuenta de tus series.</p>` + (f.rutina_actualizada ? `<p class="small muted">Actualizada el ${fdate(f.rutina_actualizada)}</p>` : "") : `<div class="empty card">Tu profe todavía no cargó tu rutina.</div>`}
   <h2>Tu progreso</h2>
   ${f.id ? progresoView(f.id, false) : ""}
   <h2>Tus archivos</h2>
@@ -342,7 +361,7 @@ function renderAlumno(){
   $("#sq-editar").onclick = () => openSheet("Tu cuestionario de salud", `<form id="fsq" class="stack"><p class="small muted" style="margin:0">Si cambió algo (una lesión nueva, una medicación), actualizalo acá. ${SALUD_INTRO}</p>${saludCampos(f.salud)}<button class="btn primary" type="submit" style="justify-content:center">Guardar</button></form>`, () => {
     $("#fsq").onsubmit = e => { e.preventDefault(); guardarSaludAlumno(e.target, e.target.querySelector("button[type=submit]")); };
   });
-  pintarPush(); pintarFotos(); if (window.Crono) Crono.mostrar(true);
+  pintarPush(); pintarFotos(); if (window.Crono) Crono.mostrar(!(inactivoDeuda && OCULTAR_RUTINA_INACTIVO));
   const ca = $("#copiar-alias"); if (ca) ca.onclick = () => copy(S.config.alias);
   const yp = $("#ya-pague"); if (yp) yp.onclick = () => yaPague(f);
   // Le avisamos a la profe que el alumno vio el cartel rojo (una vez por vencimiento).
@@ -352,7 +371,11 @@ function renderAlumno(){
 /* ----- Cuota vencida: cartel rojo fijo + "Ya pagué" ----- */
 // Aviso de pago del alumno para el vencimiento actual (si pagó y la profe lo registra, cambia "vence" y deja de contar).
 const avisoPagoActual = f => { const x = S.miAvisoPago; return x && x.vence === f.vence ? x : null; };
-function cartelVencida(f, e){
+// Si el alumno quedó inactivo por falta de pago, ¿se le oculta la rutina hasta que pague?
+const OCULTAR_RUTINA_INACTIVO = true;
+// Días de cuota vencida sin pagar para pasar a inactivo (tiene que coincidir con DIAS_INACTIVO de avisos-cuota).
+const DIAS_INACTIVO = 15;
+function cartelVencida(f, e, inactivo = false){
   const x = avisoPagoActual(f), nom = esc((f.nombre||"").split(" ")[0]);
   if (x && x.estado === "pendiente") return `<div class="okbox" style="margin-top:12px"><b>👍 ¡Gracias, ${nom}! Le avisamos a la profe que pagaste.</b><br>Tu pago queda <b class="warn-t">pendiente de confirmar</b>. Cuando lo registre, este cartel desaparece solo.
     <div style="margin-top:8px"><button class="linkbtn small" id="ya-pague">Corregir o adjuntar el comprobante</button></div></div>`;
@@ -360,8 +383,10 @@ function cartelVencida(f, e){
   const wa = c.whatsapp ? waLink(c.whatsapp, `Hola! Soy ${f.nombre}. Te transferí la cuota, te adjunto el comprobante. Cuota de ${GYM}.`) : null;
   const dias = -e.d;
   return `<div class="venc" role="alert">
-    <div class="venc-t"><span class="venc-ic" aria-hidden="true">⚠️</span><h3>${dias===0?"Tu cuota vence hoy":`Tu cuota venció ${dias===1?"ayer":`hace ${dias} días`}`}</h3></div>
-    ${x && x.estado === "rechazado" ? `<p><b>La profe todavía no encontró tu pago.</b> Si ya pagaste, mandale el comprobante por WhatsApp.</p>` : `<p>${nom}, para seguir recibiendo tu entrenamiento personalizado renová tu cuota. Si ya pagaste, avisanos con un toque.</p>`}
+    ${inactivo ? `<div class="venc-t"><span class="venc-ic" aria-hidden="true">🔒</span><h3>Tu perfil quedó inactivo</h3></div>
+    <p>${nom}, tu cuota venció el <b>${esc(fdate(f.vence))}</b> (hace ${dias} días) y todavía no registramos tu pago.${OCULTAR_RUTINA_INACTIVO ? " Tu rutina queda en pausa." : ""} <b>Renová tu cuota y tu perfil se reactiva apenas se registre el pago.</b></p>`
+    : `<div class="venc-t"><span class="venc-ic" aria-hidden="true">⚠️</span><h3>${dias===0?"Tu cuota vence hoy":`Tu cuota venció ${dias===1?"ayer":`hace ${dias} días`}`}</h3></div>`}
+    ${x && x.estado === "rechazado" ? `<p><b>La profe todavía no encontró tu pago.</b> Si ya pagaste, mandale el comprobante por WhatsApp.</p>` : inactivo ? `<p>Si ya pagaste, avisanos con un toque.</p>` : `<p>${nom}, para seguir recibiendo tu entrenamiento personalizado renová tu cuota. Si ya pagaste, avisanos con un toque.</p>`}
     <div class="venc-b">
       <button class="btn venc-pague" id="ya-pague">✅ Ya pagué · Avisar pago</button>
       ${wa?`<a class="btn venc-wa" href="${esc(wa)}" target="_blank" rel="noopener">💬 Mandar comprobante por WhatsApp</a>`:""}
@@ -384,18 +409,18 @@ function yaPague(f){
       const btn = ev.target.querySelector("button[type=submit]"); btn.disabled = true; btn.textContent = "Enviando…";
       const medio = (document.querySelector('#yp-medio [aria-pressed="true"]')||{}).dataset?.m || "Transferencia";
       try {
-        let path = null; const file = $("#yp-file").files[0];
+        let path = null, sinFoto = false; const file = $("#yp-file").files[0];
         if (file) {
           const pdf = /\.pdf$/i.test(file.name) || file.type === "application/pdf";
           if (file.size > 15*1048576) throw new Error("el archivo es muy grande (máximo 15 MB)");
           const blob = pdf ? file : await achicarFoto(file, 1600);
           path = `${f.id}/comprobantes/${Date.now()}.${pdf ? "pdf" : "jpg"}`;
           const up = await sb.storage.from("archivos").upload(path, blob, { contentType: pdf ? "application/pdf" : "image/jpeg" });
-          if (up.error) throw up.error;
+          if (up.error) { path = null; sinFoto = true; } // que el aviso salga igual aunque no se pueda subir la foto
         }
         const r = await sb.rpc("avisar_pago", { p_medio: medio, p_comprobante: path });
         if (r.error) throw r.error;
-        closeSheet(); toast("¡Listo! Le avisamos a la profe"); await cargarAlumno();
+        closeSheet(); toast(sinFoto ? "Le avisamos a la profe, pero la foto no se pudo subir. Mandásela por WhatsApp." : "¡Listo! Le avisamos a la profe"); await cargarAlumno();
       } catch(e2) { toast("No se pudo enviar: " + errMsg(e2)); btn.disabled = false; btn.textContent = "Avisar a la profe"; }
     };
   });
@@ -433,11 +458,13 @@ const avisoPagoDe = id => (S.avisosPago||[]).find(x=>x.alumno_id===id);
 // Los mails mandados antes de esta fecha (UTC) no traían la marca de "abierto": de esos no se puede saber si los abrió.
 const MARCA_MAIL_DESDE = "2026-12-08T19:31";
 const fechaAviso = ts => new Date(ts).toLocaleDateString("es-AR",{day:"numeric",month:"short",timeZone:"America/Argentina/Buenos_Aires"});
+// Muchos correos cargan solos las imágenes apenas llega el mail: si se "abrió" a los pocos segundos no fue el alumno, no se puede saber.
+const mailAutomatico = x => !!x.abierto_at && Date.parse(x.abierto_at) - Date.parse(x.enviado_at) < 2*60000;
 function avisado(a){
   const x = S.avisados && S.avisados.get(a.id);
   if (!x || x.vence !== a.vence) return "";
   return `<span class="pill avisado" title="${x.tipo==="vencida"?"Se le mandó el mail de cuota vencida":"Se le mandó el mail de que vence en 2 días"}">✉️ Avisado de la deuda · ${esc(fechaAviso(x.enviado_at))}</span>`
-    + (x.abierto_at ? ` <span class="pill visto si" title="Abrió el mail (dato aproximado: algunos correos no lo informan)">👁 Abrió el mail · ${esc(fechaAviso(x.abierto_at))}</span>` : x.enviado_at < MARCA_MAIL_DESDE ? "" : ` <span class="pill visto no" title="Todavía no abrió el mail (dato aproximado: algunos correos no lo informan)">👁 No abrió el mail</span>`);
+    + (mailAutomatico(x) ? "" : x.abierto_at ? ` <span class="pill visto si" title="Abrió el mail (dato aproximado: algunos correos no lo informan)">👁 Abrió el mail · ${esc(fechaAviso(x.abierto_at))}</span>` : x.enviado_at < MARCA_MAIL_DESDE ? "" : ` <span class="pill visto no" title="Todavía no abrió el mail (dato aproximado: algunos correos no lo informan)">👁 No abrió el mail</span>`);
 }
 // Marcas de "vio el cartel rojo en la app" y "avisó que pagó", para la cuota vencida actual.
 function vistos(a){
@@ -512,7 +539,7 @@ function alumnoForm(a){
       <label class="f">Si no pagó, la cuota vence el<input id="fa-vence" type="date" value="${TODAY}"></label></div>
       <span class="muted">Se registra el pago de hoy y la cuota vence en un mes. Si no pagó todavía, destildá la casilla.</span></div>` : ""}
     <label class="f">Notas privadas. El alumno no las ve.<textarea id="fa-notas">${esc(a.notas)}</textarea></label>
-    ${n ? "" : `<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="fa-activo" style="width:auto" ${a.activo!==false?"checked":""}> Alumno activo</label>`}
+    ${n ? "" : `<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="fa-activo" style="width:auto" ${a.activo!==false?"checked":""}> Alumno activo</label>${a.inactivo_deuda ? `<span class="small muted">Está inactivo por falta de pago. Si registrás su pago se reactiva solo. Si lo activás acá sin corregir "Pagado hasta", mañana vuelve a quedar inactivo.</span>` : ""}`}
     <div class="actions"><button class="btn primary" type="submit">${n?"Agregar alumno":"Guardar cambios"}</button>${n?"":`<button class="btn danger" type="button" id="fa-del">Borrar alumno</button>`}</div>
   </form>`, () => {
     const precioPlan = () => { const x = PLANES.find(x=>x[0]===$("#fa-plan").value); const v = x && S.config && S.config[x[1]]; if (v) $("#fa-cuota").value = v; };
@@ -528,6 +555,7 @@ function alumnoForm(a){
         $("#fa-cuota").focus(); return toast("Cargá el valor de la cuota");
       }
       if (n) {
+        const btn = e.target.querySelector("button[type=submit]"); if (btn.disabled) return; btn.disabled = true;
         const pagoYa = $("#fa-pago").checked;
         data.vence = pagoYa ? null : ($("#fa-vence").value || null);
         const { data: ins, error } = await sb.from("alumnos").insert(data).select("id").single();
@@ -535,6 +563,7 @@ function alumnoForm(a){
           const r = await sb.rpc("registrar_pago", { p_alumno:ins.id, p_monto:data.cuota, p_fecha:TODAY, p_medio:$("#fa-medio").value, p_meses:1 });
           if (r.error) toast("El alumno se guardó, pero no se pudo registrar el pago: " + errMsg(r.error));
         }
+        if (error) btn.disabled = false;
         if (error) return toast("No se pudo guardar: " + (/duplicate/i.test(error.message) ? "ese email ya lo tiene otro alumno" : error.message));
         toast("Alumno agregado"); closeSheet(); await cargarAdmin(); location.hash = "alumno-" + ins.id;
       } else {
@@ -557,12 +586,13 @@ function alumnoForm(a){
 }
 
 function pagoForm(alumnoId, medio){
-  const lista = activos();
+  // También los que quedaron inactivos por falta de pago (al registrar el pago se reactivan solos) y el alumno elegido.
+  const lista = [...activos(), ...[...S.alumnos.values()].filter(a => !a.pendiente && a.activo === false && (a.inactivo_deuda || a.id === alumnoId)).sort((x,y)=>x.nombre.localeCompare(y.nombre,"es"))];
   if (!lista.length) { toast("Primero agregá un alumno"); return; }
   const sel = alumnoId || lista[0].id;
   openSheet("Registrar pago", `
   <form id="fp" class="stack">
-    <label class="f">Alumno<select id="fp-al">${lista.map(a=>`<option value="${esc(a.id)}" ${a.id===sel?"selected":""}>${esc(a.nombre)}</option>`).join("")}</select></label>
+    <label class="f">Alumno<select id="fp-al">${lista.map(a=>`<option value="${esc(a.id)}" ${a.id===sel?"selected":""}>${esc(a.nombre)}${a.activo===false?" (inactivo)":""}</option>`).join("")}</select></label>
     <div class="grid2">
       <label class="f">Meses que paga<select id="fp-meses"><option value="1">1 mes</option><option value="2">2 meses</option><option value="3">3 meses</option><option value="6">6 meses</option></select></label>
       <label class="f">Monto ($)<input id="fp-monto" inputmode="numeric"></label>
@@ -615,7 +645,7 @@ function anularPago(p){
 
 function recordatorio(a){
   const e = estado(a);
-  return `Hola ${a.nombre.split(" ")[0]}! Te escribo de ${GYM}. ${e.d!=null && e.d>=0 ? `Tu cuota vence el ${fdate(a.vence)}.` : `Tu cuota está vencida${a.vence?` desde el ${fdate(a.vence)}`:""}.`} El valor es ${money(a.cuota)}. Podés abonar en el gym${S.config && S.config.alias ? ` o transferir al alias ${S.config.alias}` : " o por transferencia"}. ¡Gracias!`;
+  return `Hola ${a.nombre.split(" ")[0]}! Te escribo de ${GYM}. ${e.d!=null && e.d>=0 ? `Tu cuota vence el ${fdate(a.vence)}.` : `Tu cuota está vencida${a.vence?` desde el ${fdate(a.vence)}`:""}.`} ${a.cuota ? `El valor es ${money(a.cuota)}. ` : ""}Podés abonar en el gym${S.config && S.config.alias ? ` o transferir al alias ${S.config.alias}` : " o por transferencia"}. ¡Gracias!`;
 }
 function invitacion(a){
   return `Hola ${a.nombre.split(" ")[0]}! Ya podés ver tu rutina y tu cuota en la app de ${GYM}: ${APP_URL}\nTocá "Crear cuenta" con este email: ${a.email}\nTip: en el celular, abrí el menú del navegador y elegí "Agregar a pantalla de inicio" para tenerla como app.`;
@@ -627,7 +657,7 @@ function nuevosInicio(){
   return `<h2>Alumnos nuevos <span class="pill warn">${p.length}</span></h2>
   <p class="small muted" style="margin:-4px 0 8px">Se registraron desde la app. Confirmá su alta y su primer pago.</p>
   <div class="list">${p.map(a=>{ const wa = waLink(a.telefono, `Hola ${a.nombre.split(" ")[0]}! Te escribo de ${GYM}. Recibí tu registro en la app.`);
-    return `<div class="row" style="flex-wrap:wrap">${avatar(a)}<div class="main"><div class="name">${esc(a.nombre)}</div><div class="muted small">${esc(a.plan||"Sin plan")}${a.telefono?` · ${esc(a.telefono)}`:""}${a.created_at?` · se registró el ${fdate(a.created_at.slice(0,10))}`:""}</div>${saludPill(a)}</div>
+    return `<div class="row" style="flex-wrap:wrap">${avatar(a)}<div class="main"><div class="name">${esc(a.nombre)}</div><div class="muted small">${esc(a.plan||"Sin plan")}${a.telefono?` · ${esc(a.telefono)}`:""}${a.created_at?` · se registró el ${fdate(diaAR(a.created_at))}`:""}</div>${saludPill(a)}</div>
     <div class="actions" style="width:100%;justify-content:flex-end">${wa?`<a class="btn sm" href="${esc(wa)}" target="_blank" rel="noopener">WhatsApp</a>`:""}<button class="btn sm danger" data-act="nuevo-rechazar" data-id="${esc(a.id)}">Rechazar</button><button class="btn sm primary" data-act="nuevo-confirmar" data-id="${esc(a.id)}">Confirmar</button></div></div>`; }).join("")}</div>`;
 }
 function confirmarNuevo(a){
@@ -641,7 +671,7 @@ function confirmarNuevo(a){
     <span class="small muted" id="fn-cuota-aviso" style="margin-top:-4px">Para confirmar el alta tenés que cargar el valor de la cuota.</span>
     <div class="card stack small"><label style="display:flex;gap:8px;align-items:center;font-size:15px"><input type="checkbox" id="fn-pago" style="width:auto" checked> Ya pagó la primera cuota</label>
       <div class="grid2"><label class="f">Medio de pago<select id="fn-medio">${["Efectivo","Transferencia"].map(m=>`<option ${m===a.medio_pago?"selected":""}>${m}</option>`).join("")}</select></label>
-      <label class="f">Si no pagó, la cuota vence el<input id="fn-vence" type="date" value="${addMonths(TODAY,1)}"></label></div>
+      <label class="f">Si no pagó, la cuota vence el<input id="fn-vence" type="date" value="${TODAY}"></label></div>
       <span class="muted">Se registra el pago de hoy y la cuota vence en un mes.</span></div>
     <div class="actions"><button class="btn primary" type="submit">Confirmar alta</button></div>
   </form>`, () => {
@@ -754,7 +784,8 @@ function vAlumno(id){
   const wa = waLink(a.telefono, recordatorio(a));
   const waInv = a.email ? waLink(a.telefono, invitacion(a)) : null;
   const pend = a.pendiente ? `<div class="notice"><span><b>Registro pendiente.</b> Se anotó desde la app y falta confirmar su alta.</span><button class="btn sm primary" data-act="nuevo-confirmar" data-id="${esc(id)}">Confirmar</button></div>` : "";
-  return `<p style="margin:10px 0 0"><a href="#alumnos" class="muted small">← Alumnos</a></p>${pend}
+  const inact = a.activo === false && a.inactivo_deuda ? `<div class="notice err"><span><b>Pasó a inactivo el ${esc(fdate(a.inactivo_deuda))}</b> por llevar ${DIAS_INACTIVO} días con la cuota vencida. Ya le avisamos por mail y en la app. Cuando registres su pago, se reactiva solo.</span></div>` : "";
+  return `<p style="margin:10px 0 0"><a href="#alumnos" class="muted small">← Alumnos</a></p>${pend}${inact}
   <div style="display:flex;gap:12px;align-items:center;margin-top:8px">${avatar(a,true)}<div style="min-width:0"><h2 style="margin:0">${esc(a.nombre)}</h2><span class="pill ${e.k}">${esc(e.t)}</span> ${avisado(a)} ${vistos(a)} <button class="linkbtn small" data-pact="perfil-foto" data-id="${esc(id)}">Cambiar foto</button></div></div>
   <div class="card" style="margin-top:12px"><div class="grid2 small">
     <div><span class="muted">Plan</span><br>${esc(a.plan||"—")}</div><div><span class="muted">Cuota</span><br><span class="num">${money(a.cuota)}</span></div>
@@ -1041,8 +1072,9 @@ function medicionForm(id){
     $("#fm").onsubmit = async e => {
       e.preventDefault();
       const d = { alumno_id:id, fecha:$("#fm-fecha").value||TODAY, notas:$("#fm-notas").value.trim()||null };
-      let alguno = false;
-      CAMPOS.forEach(([k]) => { const v = $("#fm-"+k).value.replace(",",".").trim(); if (v!=="") { d[k] = Number(v); alguno = true; } });
+      let alguno = false, malo = null;
+      CAMPOS.forEach(([k]) => { const v = $("#fm-"+k).value.replace(",",".").trim(); if (v!=="") { d[k] = parseFloat(v); alguno = true; if (!/^\d+(\.\d+)?\s*(kg|cm|%)?$/i.test(v)) malo = malo || k; } });
+      if (malo) { $("#fm-"+malo).focus(); return toast("Revisá ese valor: poné solo el número"); }
       if (!alguno) return toast("Cargá al menos un valor");
       if (await guardar("mediciones", d)) closeSheet();
     };
@@ -1059,8 +1091,8 @@ function cargaForm(id){
     <div class="actions"><button class="btn primary" type="submit">Guardar carga</button></div></form>`, () => {
     $("#fc").onsubmit = async e => {
       e.preventDefault();
-      const kg = Number($("#fc-kg").value.replace(",",".")); const ej = $("#fc-ej").value.trim();
-      if (!ej || !kg) return toast("Completá ejercicio y peso");
+      const kgTxt = $("#fc-kg").value.replace(",",".").trim(), kg = /^\d+(\.\d+)?\s*(kg)?$/i.test(kgTxt) ? parseFloat(kgTxt) : 0; const ej = $("#fc-ej").value.trim();
+      if (!ej || !kg) return toast("Completá el ejercicio y el peso (solo el número)");
       S.progEj[id] = ej;
       if (await guardar("cargas", { alumno_id:id, ejercicio:ej, kg, reps:$("#fc-reps").value.trim()||null, fecha:$("#fc-fecha").value||TODAY })) closeSheet();
     };
@@ -1080,7 +1112,8 @@ function vReportes(){
   const deud = al.map(a=>[a,estado(a)]).filter(([,e])=>e.k==="bad").sort((x,y)=>(x[1].d??-9999)-(y[1].d??-9999));
   const ultima = id => { let u=null; for (const [f,x] of S.asist) if (x.ids.includes(id) && (!u || f>u)) u=f; return u; };
   const hace14 = iso(new Date(Date.now()-14*86400000));
-  const ausentes = al.map(a=>[a, ultima(a.id)]).filter(([a,u]) => (u ? u < hace14 : (a.alta||"") < hace14)).sort((x,y)=>(x[1]||"").localeCompare(y[1]||""));
+  const sinAsist = ![...S.asist.values()].some(x=>x.ids.length);
+  const ausentes = sinAsist ? [] : al.map(a=>[a, ultima(a.id)]).filter(([a,u]) => (u ? u < hace14 : (a.alta||"") < hace14)).sort((x,y)=>(x[1]||"").localeCompare(y[1]||""));
   const altas = [...S.alumnos.values()].filter(a=>!a.pendiente && (a.alta||"").startsWith(m));
   const asisMes = [...S.asist.values()].filter(x=>x.fecha.startsWith(m) && x.ids.length);
   const visitas = asisMes.reduce((s,x)=>s+x.ids.length,0);
@@ -1095,7 +1128,7 @@ function vReportes(){
   <h2>Deudores hoy <span class="muted small" style="font-family:var(--font-body);text-transform:none;letter-spacing:0">${deud.length} · al menos ${money(deud.reduce((s,[a])=>s+(a.cuota||0),0))}</span></h2>
   <div class="list">${deud.length?deud.map(([a,e])=>{ const wa=waLink(a.telefono, recordatorio(a)); return `<div class="row"><div class="main"><div class="name">${esc(a.nombre)}</div><div class="muted small">${esc(e.t)} · ${money(a.cuota)}</div>${avisado(a)}</div><div class="actions">${wa?`<a class="btn sm" href="${esc(wa)}" target="_blank" rel="noopener">Avisar</a>`:""}<button class="btn sm primary" data-act="pago" data-id="${esc(a.id)}">Cobrar</button></div></div>`; }).join(""):`<div class="empty">No hay deudores. Todos están al día.</div>`}</div>
   <h2>Dejaron de venir <span class="muted small" style="font-family:var(--font-body);text-transform:none;letter-spacing:0">más de 14 días sin asistir</span></h2>
-  <div class="list">${ausentes.length?ausentes.map(([a,u])=>{ const wa=waLink(a.telefono, `Hola ${a.nombre.split(" ")[0]}! Te extrañamos en ${GYM}. ¿Cómo andás? ¿Te esperamos esta semana?`); return `<div class="row link" data-go="alumno-${esc(a.id)}" tabindex="0"><div class="main"><div class="name">${esc(a.nombre)}</div><div class="muted small">${u?`Última vez: ${fdate(u)} (hace ${daysBetween(u,TODAY)} días)`:"Nunca registró asistencia"}</div></div>${wa?`<a class="btn sm" href="${esc(wa)}" target="_blank" rel="noopener">Escribirle</a>`:""}</div>`; }).join(""):`<div class="empty">Todos tus alumnos activos vinieron en las últimas dos semanas.</div>`}</div>
+  <div class="list">${ausentes.length?ausentes.map(([a,u])=>{ const wa=waLink(a.telefono, `Hola ${a.nombre.split(" ")[0]}! Te extrañamos en ${GYM}. ¿Cómo andás? ¿Te esperamos esta semana?`); return `<div class="row link" data-go="alumno-${esc(a.id)}" tabindex="0"><div class="main"><div class="name">${esc(a.nombre)}</div><div class="muted small">${u?`Última vez: ${fdate(u)} (hace ${daysBetween(u,TODAY)} días)`:"Nunca registró asistencia"}</div></div>${wa?`<a class="btn sm" href="${esc(wa)}" target="_blank" rel="noopener">Escribirle</a>`:""}</div>`; }).join(""):`<div class="empty">${sinAsist ? "Todavía no tomaste asistencia. Cuando la uses, acá ves quién dejó de venir." : "Todos tus alumnos activos vinieron en las últimas dos semanas."}</div>`}</div>
   <h2>Altas del mes <span class="muted small" style="font-family:var(--font-body);text-transform:none;letter-spacing:0">${altas.length}</span></h2>
   <div class="list">${altas.length?altas.map(a=>`<div class="row link" data-go="alumno-${esc(a.id)}" tabindex="0"><div class="main"><div class="name">${esc(a.nombre)}</div><div class="muted small">Alta el ${fdate(a.alta)} · ${esc(a.plan||"")}</div></div></div>`).join(""):`<div class="empty">No hubo altas en ${esc(mesNombre(m))}.</div>`}</div>`;
 }
@@ -1190,11 +1223,13 @@ async function guardarModelo(dias){
   const nombre = (S.draft.nombre||"").trim();
   if (!nombre) { toast("Ponele un nombre a la rutina"); $("#rm-nombre")?.focus(); return; }
   if (!dias.length) return toast("Agregá al menos un ejercicio");
-  const mid = S.draft.modeloId; S.editRutina=false; S.draft=null;
+  const borrador = S.draft, mid = borrador.modeloId; if (guardando) return; guardando = true;
   const rutina = { dias };
   const r = mid ? await sb.from("rutinas_modelo").update({ nombre, rutina }).eq("id", mid).select().single()
                 : await sb.from("rutinas_modelo").insert({ nombre, rutina }).select().single();
-  if (r.error) { toast("No se pudo guardar: " + errMsg(r.error)); S.editRutina=true; return; }
+  guardando = false;
+  if (r.error) return toast("No se pudo guardar, tu rutina sigue acá: " + errMsg(r.error));
+  if (S.draft === borrador) { S.editRutina=false; S.draft=null; }
   toast("Rutina modelo guardada");
   await recargar();
   // Si ya la tenían alumnos, ofrecer actualizársela.
@@ -1263,7 +1298,7 @@ function modeloDesdeAlumno(a){
 }
 
 /* ----- Avisos a todos los alumnos ----- */
-const avisosVigentes = () => (S.avisos||[]).filter(v => v.hasta ? v.hasta >= TODAY : daysBetween(v.created_at.slice(0,10), TODAY) <= 7);
+const avisosVigentes = () => (S.avisos||[]).filter(v => v.hasta ? v.hasta >= TODAY : daysBetween(diaAR(v.created_at), TODAY) <= 7);
 function vAvisos(){
   const en7 = iso(new Date(parse(TODAY).getTime()+7*86400000));
   const n = activos().length;
@@ -1277,7 +1312,7 @@ function vAvisos(){
   </form>
   <h2>Avisos enviados</h2>
   <div class="list">${(S.avisos||[]).length ? S.avisos.map(v=>{ const vig = avisosVigentes().includes(v);
-    return `<div class="row"><div class="main"><div class="name aviso-txt">${esc(v.mensaje)}</div><div class="muted small">Enviado el ${fdate(v.created_at.slice(0,10))} · ${vig ? `<span class="pill ok">Visible</span> hasta ${fdate(v.hasta)}` : "ya no se muestra"}</div></div><button class="btn sm danger" data-act="av-del" data-id="${esc(v.id)}" aria-label="Borrar aviso">✕</button></div>`; }).join("")
+    return `<div class="row"><div class="main"><div class="name aviso-txt">${esc(v.mensaje)}</div><div class="muted small">Enviado el ${fdate(diaAR(v.created_at))} · ${vig ? `<span class="pill ok">Visible</span> hasta ${fdate(v.hasta)}` : "ya no se muestra"}</div></div><button class="btn sm danger" data-act="av-del" data-id="${esc(v.id)}" aria-label="Borrar aviso">✕</button></div>`; }).join("")
    : `<div class="empty">Todavía no mandaste avisos.</div>`}</div>`;
 }
 document.addEventListener("submit", async e => {
@@ -1411,8 +1446,10 @@ document.addEventListener("click", async e => {
   else if (act==="rt-save"){
     const dias = S.draft.dias.map(d=>({nombre:d.nombre.trim()||"Día", ejercicios:d.ejercicios.filter(x=>x.nombre.trim()).map(x=>({nombre:x.nombre.trim(),series:String(x.series).trim(),reps:String(x.reps).trim(),carga:String(x.carga??"").trim(),descanso:String(x.descanso??"").trim()}))})).filter(d=>d.ejercicios.length);
     if (S.draft.modelo) return guardarModelo(dias);
-    const aid = S.draft.alumnoId; S.editRutina=false; S.draft=null;
-    await run(() => sb.from("alumnos").update({ rutina:{dias}, rutina_actualizada:TODAY }).eq("id", aid), "Rutina guardada");
+    const borrador = S.draft, aid = borrador.alumnoId; if (guardando) return;
+    // Se cierra el editor solo si se guardó: si falla (por ejemplo, sin internet) no se pierde lo escrito.
+    const ok = await run(async () => { const r = await sb.from("alumnos").update({ rutina:{dias}, rutina_actualizada:TODAY }).eq("id", aid); if (!r.error && S.draft === borrador) { S.editRutina=false; S.draft=null; } return r; }, "Rutina guardada");
+    if (!ok) toast("Tu rutina sigue acá: probá guardar de nuevo");
   }
   else if (act==="as-toggle"){
     const fecha = S.asistFecha || TODAY; const cur = (S.asist.get(fecha)||{fecha,ids:[]});
@@ -1428,11 +1465,21 @@ document.addEventListener("click", async e => {
 const swListo = () => Promise.race([navigator.serviceWorker.ready, new Promise((_,r)=>setTimeout(()=>r(new Error("La app todavía se está instalando, probá de nuevo en unos segundos")),3000))]);
 const esIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
 const instalada = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+// Guarda este celular en la base. Se repite una vez por sesión porque el celular puede renovar su dirección de avisos
+// o la base haberla dado de baja: antes la app decía "Avisos activados" y no llegaba nada.
+let pushGuardado = null;
+async function registrarPush(sub){
+  const j = sub.toJSON(), k = S.email + "|" + j.endpoint;
+  if (pushGuardado === k) return true;
+  const { error } = await sb.from("push_subs").upsert({ endpoint:j.endpoint, email:S.email, p256dh:j.keys.p256dh, auth:j.keys.auth });
+  if (error) return /fetch|network/i.test(error.message || ""); // sin internet no se puede saber: no molestar
+  pushGuardado = k; return true;
+}
 async function pushEstado(){
   if (!CFG.VAPID_PUBLIC_KEY) return "sin-config";
   if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) return esIOS && !instalada ? "ios-instalar" : "no-soportado";
   if (Notification.permission === "denied") return "bloqueado";
-  try { const reg = await swListo(); const sub = await reg.pushManager.getSubscription(); return sub ? "activo" : "inactivo"; } catch { return "inactivo"; }
+  try { const reg = await swListo(); const sub = await reg.pushManager.getSubscription(); return sub && await registrarPush(sub) ? "activo" : "inactivo"; } catch { return "inactivo"; }
 }
 function b64ToUint8(b){ const p="=".repeat((4-b.length%4)%4); const raw=atob((b+p).replace(/-/g,"+").replace(/_/g,"/")); return Uint8Array.from([...raw].map(c=>c.charCodeAt(0))); }
 async function activarPush(){
@@ -1440,10 +1487,10 @@ async function activarPush(){
     const perm = await Notification.requestPermission();
     if (perm !== "granted") { toast("No diste permiso para las notificaciones"); return pintarPush(); }
     const reg = await swListo();
-    const sub = await reg.pushManager.subscribe({ userVisibleOnly:true, applicationServerKey:b64ToUint8(CFG.VAPID_PUBLIC_KEY) });
-    const j = sub.toJSON();
-    const { error } = await sb.from("push_subs").upsert({ endpoint:j.endpoint, email:S.email, p256dh:j.keys.p256dh, auth:j.keys.auth });
-    if (error) throw error;
+    const nueva = () => reg.pushManager.subscribe({ userVisibleOnly:true, applicationServerKey:b64ToUint8(CFG.VAPID_PUBLIC_KEY) });
+    let sub = await nueva();
+    if (!(await registrarPush(sub))) { await sub.unsubscribe(); sub = await nueva(); // la dirección era de otra cuenta usada en este celular
+      if (!(await registrarPush(sub))) throw new Error("probá de nuevo en un rato"); }
     toast("Listo, vas a recibir los avisos en este celular");
   } catch(e){ toast("No se pudieron activar: " + errMsg(e)); }
   pintarPush();
@@ -1479,7 +1526,7 @@ async function iniciar(){
   const { data:{ session }, error: errSesion } = await sb.auth.getSession();
   clearTimeout(lento);
   if (!session && errSesion && errSesion.name === "AuthRetryableFetchError") return errorCarga("#view", errSesion, iniciar); // sin internet: no mandar al login
-  if (!session) { S.role=null; return vLogin(); }
+  if (!session) { S.role=null; const av = LINK_ERROR && !S.linkAvisado; S.linkAvisado = true; return vLogin("entrar", av ? "Ese link ya venció o ya se usó. Probá ingresar con tu contraseña. Si no podés, tocá <b>Me olvidé la contraseña</b> para pedir otro." : ""); }
   if (RECOVERY && !S.recoveryDone) { S.recoveryDone = true; return vLogin("nueva"); }
   S.email = session.user.email;
   const { data: admin, error } = await sb.rpc("soy_admin");
@@ -1497,13 +1544,17 @@ $("#salir").onclick = async () => {
   await sb.auth.signOut(); S.role=null; location.hash=""; vLogin(); };
 sb.auth.onAuthStateChange((ev) => { if (ev === "PASSWORD_RECOVERY") vLogin("nueva"); });
 // Si la app quedó abierta (por ejemplo de un día para el otro), al volver a abrirla se actualiza la fecha y los datos.
-let ultimaCarga = Date.now();
+let ultimaCarga = Date.now(), eligiendoArchivo = 0;
+document.addEventListener("click", e => { if (e.target.id === "arch-file") eligiendoArchivo = Date.now(); });
+document.addEventListener("input", e => { const f = e.target.closest && e.target.closest("#fcfg"); if (f) f.dataset.tocado = "1"; });
+window.addEventListener("hashchange", () => { eligiendoArchivo = 0; });
 document.addEventListener("visibilitychange", async () => {
   if (document.visibilityState !== "visible" || !S.role) return;
   const hoy = iso(new Date()), cambioDia = hoy !== TODAY;
   if (!cambioDia && Date.now() - ultimaCarga < 5*60000) return;
   if ($("#sheet-root").innerHTML || S.editRutina) return; // no interrumpir si está cargando algo
   if ($("#view #fsq") || ($("#av-msg") && $("#av-msg").value.trim())) return; // ni si está completando el cuestionario de salud o escribiendo un aviso
+  if (Date.now() - eligiendoArchivo < 10*60000 || ($("#fcfg") && $("#fcfg").dataset.tocado) || ($("#arch-file") && $("#arch-file").files.length)) return; // ni si está eligiendo un archivo o cambiando los datos de cobro
   if (cambioDia) { TODAY = hoy; S.asistFecha = null; $("#today").textContent = fdateLong(TODAY); }
   ultimaCarga = Date.now();
   await recargar();
